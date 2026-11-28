@@ -1,0 +1,31 @@
+{
+  "items": [
+    {
+      "name": "Kindle Dashboard",
+      "priority": 1,
+      "items": [
+        {
+          "name": "Start Battery Mode (RTC Sleep, 5 min)",
+          "priority": 1,
+          "action": "/mnt/us/extensions/kindledash/dash.sh",
+          "params": "start-rtc",
+          "exitmenu": true
+        },
+        {
+          "name": "Start USB Desk Mode (Awake, 1 min)",
+          "priority": 2,
+          "action": "/mnt/us/extensions/kindledash/dash.sh",
+          "params": "start-usb",
+          "exitmenu": true
+        },
+        {
+          "name": "Stop Dashboard & Restore Kindle UI",
+          "priority": 3,
+          "action": "/mnt/us/extensions/kindledash/dash.sh",
+          "params": "stop",
+          "exitmenu": true
+        }
+      ]
+    }
+  ]
+}
