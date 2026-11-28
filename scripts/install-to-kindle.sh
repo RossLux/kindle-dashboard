@@ -83,6 +83,8 @@ DOCS_DST="${KINDLE_MOUNT}/documents"
 mkdir -p "$DOCS_DST"
 cp "${REPO_ROOT}/kindle-client/documents/Dashboard_Battery_RTC.sh" "$DOCS_DST/"
 cp "${REPO_ROOT}/kindle-client/documents/Dashboard_USB_Desk.sh" "$DOCS_DST/"
+# Прибираємо приховані macOS AppleDouble файли (._*), які інколи збивають індексатор Kindle
+rm -f "${DOCS_DST}"/._* "${EXT_DST}"/._*
 
 # 6. Створюємо або оновлюємо config.sh
 CFG_FILE="${EXT_DST}/config.sh"

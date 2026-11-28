@@ -226,13 +226,42 @@ arm_wakealarm() {
   [ -n "$ARMED" ] && [ "$ARMED" -gt 0 ] 2>/dev/null
 }
 
+calc_aligned_sleep() {
+  PERIOD="$1"
+  OFFSET="${2:-1}"
+  if ! [ "$PERIOD" -gt 0 ] 2>/dev/null; then
+    echo 60
+    return
+  fi
+  NOW_EPOCH=$(date +%s 2>/dev/null)
+  if [ -n "$NOW_EPOCH" ] && [ "$NOW_EPOCH" -gt 1000000000 ] 2>/dev/null; then
+    REM=$((PERIOD - (NOW_EPOCH % PERIOD)))
+    WAIT=$((REM + OFFSET))
+    [ "$WAIT" -lt 2 ] && WAIT=$((WAIT + PERIOD))
+    echo "$WAIT"
+  else
+    echo "$PERIOD"
+  fi
+}
+
 suspend_rtc() {
-  SLEEP_S="$1"
+  PERIOD_S="$1"
+  PRE_WAIT=$(calc_aligned_sleep "$PERIOD_S" 0)
+
+  # Якщо до межі хвилини/інтервалу залишилось < 18 сек, не вимикаємо Wi-Fi і не ставимо занадто короткий RTC-будильник
+  if [ "$PRE_WAIT" -lt 18 ] 2>/dev/null; then
+    sleep $((PRE_WAIT + 1))
+    return
+  fi
+
   # 3 секунди на фізичне завершення руху E-Ink капсул
   sleep 3
   # Вимикаємо Wi-Fi перед сном (прибирає фоновий жор і застарілий ip route після пробудження)
   disable_wifi
   sleep 1
+
+  SLEEP_S=$(calc_aligned_sleep "$PERIOD_S" 0)
+  [ "$SLEEP_S" -lt 10 ] 2>/dev/null && SLEEP_S="$PERIOD_S"
 
   BEFORE=$(date +%s 2>/dev/null || echo 0)
   SUSPENDED=0
@@ -329,7 +358,8 @@ run_loop() {
     if [ "$CURRENT_POWER_MODE" = "rtc" ]; then
       suspend_rtc "$RTC_REFRESH_SEC"
     else
-      sleep "$USB_REFRESH_SEC"
+      NEXT_SLEEP=$(calc_aligned_sleep "$USB_REFRESH_SEC" 1)
+      sleep "$NEXT_SLEEP"
     fi
   done
 }
