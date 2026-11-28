@@ -75,6 +75,7 @@ export interface DashboardData {
   weather: WeatherStatus;
   airQuality?: AirQualityStatus;
   alert: AlertStatus;
+  secondaryAlert?: AlertStatus | null;
   outages: OutageSchedule;
   bottomMode?: DashboardBottomMode;
   leftQuota?: ProviderQuota;

@@ -533,4 +533,45 @@ describe("Autonomous widgets: Forecast 3d, Air Quality & Tomorrow Outages", () =
     expect(svg).toContain("AQI HTTP 503");
     expect(svg).not.toContain("NaN");
   });
+
+  test("renders smaller secondary Kyiv alert pill alongside larger primary Frankivsk alert banner", () => {
+    const clearSvg = buildDashboardSvg(
+      makeSampleData({
+        bottomMode: "environment",
+        alert: { active: false, regionName: "Івано-Франківська область" },
+        secondaryAlert: { active: false, regionName: "м. Київ" },
+      }),
+      1072,
+      1448,
+    );
+    expect(clearSvg).toContain("Івано-Франківська обл.");
+    expect(clearSvg).toContain("Київ");
+    expect(clearSvg).toContain("тривоги немає");
+    expect(clearSvg).toContain('width="374"');
+    expect(clearSvg).toContain('width="180"');
+
+    const kyivAlertSvg = buildDashboardSvg(
+      makeSampleData({
+        bottomMode: "environment",
+        alert: { active: false, regionName: "Івано-Франківська область" },
+        secondaryAlert: { active: true, regionName: "м. Київ", sinceText: "14:12" },
+      }),
+      1072,
+      1448,
+    );
+    expect(kyivAlertSvg).toContain("КИЇВ · ТРИВОГА");
+    expect(kyivAlertSvg).toContain("з 14:12");
+    expect(kyivAlertSvg).toContain('fill="#1F1F1F"');
+
+    const unknownSvg = buildDashboardSvg(
+      makeSampleData({
+        bottomMode: "environment",
+        alert: { active: false, regionName: "Івано-Франківська область" },
+        secondaryAlert: { active: null, regionName: "м. Київ", staleReason: "HTTP 503" },
+      }),
+      1072,
+      1448,
+    );
+    expect(unknownSvg).toContain("невідомо");
+  });
 });

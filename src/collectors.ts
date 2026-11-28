@@ -390,8 +390,11 @@ function parseAlertSinceText(changed: unknown): string | undefined {
   return m ? m[1] : undefined;
 }
 
-async function fetchAlertFromAlertsInUa(token: string, regionName: string): Promise<AlertStatus> {
-  const uid = process.env.ALERT_REGION_UID || "13";
+async function fetchAlertFromAlertsInUa(
+  token: string,
+  uid: string,
+  regionName: string,
+): Promise<AlertStatus> {
   const res = await fetch(
     `https://api.alerts.in.ua/v1/iot/active_air_raid_alerts/${encodeURIComponent(uid)}.json?token=${encodeURIComponent(token)}`,
     { signal: AbortSignal.timeout(6000) },
@@ -404,15 +407,56 @@ async function fetchAlertFromAlertsInUa(token: string, regionName: string): Prom
   return { active: flag === "A" || flag === "P", regionName };
 }
 
+type UbillingStatesMap = Record<string, { alertnow?: unknown; changed?: unknown }>;
+
+let ubillingFeedCache: {
+  states?: UbillingStatesMap;
+  fetchedAtMs: number;
+  inFlight?: Promise<UbillingStatesMap>;
+} = { fetchedAtMs: 0 };
+
+async function fetchUbillingStatesShared(): Promise<UbillingStatesMap> {
+  const nowMs = Date.now();
+  if (ubillingFeedCache.states && nowMs - ubillingFeedCache.fetchedAtMs < 30_000) {
+    return ubillingFeedCache.states;
+  }
+  if (ubillingFeedCache.inFlight) return ubillingFeedCache.inFlight;
+
+  ubillingFeedCache.inFlight = (async (): Promise<UbillingStatesMap> => {
+    try {
+      const res = await fetch("https://ubilling.net.ua/aerialalerts/", {
+        signal: AbortSignal.timeout(6000),
+      });
+      assertOkOrRateLimit(res, "ubilling");
+      const body = (await res.json()) as { states?: UbillingStatesMap };
+      if (!body.states || typeof body.states !== "object") {
+        throw new Error("ubilling: відсутній states");
+      }
+      ubillingFeedCache.states = body.states;
+      ubillingFeedCache.fetchedAtMs = Date.now();
+      return body.states;
+    } finally {
+      ubillingFeedCache.inFlight = undefined;
+    }
+  })();
+
+  return ubillingFeedCache.inFlight;
+}
+
+function lookupUbillingRegion(
+  states: UbillingStatesMap,
+  regionName: string,
+): { alertnow?: unknown; changed?: unknown } | undefined {
+  if (states[regionName]) return states[regionName];
+  // Допускаємо тільки точний синонім міста Київ (ніколи не плутаємо з Київською областю)
+  if (regionName === "м. Київ" && states["Київ"]) return states["Київ"];
+  if (regionName === "Київ" && states["м. Київ"]) return states["м. Київ"];
+  return undefined;
+}
+
 async function fetchAlertFromUbilling(regionName: string): Promise<AlertStatus> {
-  const res = await fetch("https://ubilling.net.ua/aerialalerts/", {
-    signal: AbortSignal.timeout(6000),
-  });
-  assertOkOrRateLimit(res, "ubilling");
-  const body = (await res.json()) as {
-    states?: Record<string, { alertnow?: unknown; changed?: unknown }>;
-  };
-  const state = body.states?.[regionName];
+  const states = await fetchUbillingStatesShared();
+  const state = lookupUbillingRegion(states, regionName);
   if (!state || typeof state.alertnow !== "boolean") {
     throw new Error(`регіон "${regionName}" не знайдено`);
   }
@@ -423,16 +467,19 @@ async function fetchAlertFromUbilling(regionName: string): Promise<AlertStatus> 
   };
 }
 
-export async function fetchAlertStatus(): Promise<AlertStatus> {
-  const regionName = process.env.ALERT_REGION_NAME || "Івано-Франківська область";
+async function fetchRegionAlertStatus(
+  cacheKey: string,
+  regionName: string,
+  uid: string,
+): Promise<AlertStatus> {
   return withSwrCache<AlertStatus>(
-    "alerts",
+    cacheKey,
     45_000,
     async () => {
       const token = process.env.ALERTS_TOKEN?.trim();
       if (token) {
         try {
-          return await fetchAlertFromAlertsInUa(token, regionName);
+          return await fetchAlertFromAlertsInUa(token, uid, regionName);
         } catch (primaryErr) {
           // Резервний публічний канал ubilling при збої alerts.in.ua
           try {
@@ -455,6 +502,26 @@ export async function fetchAlertStatus(): Promise<AlertStatus> {
     },
     (reason) => ({ active: null, regionName, staleReason: reason }),
   );
+}
+
+export async function fetchAlertStatus(): Promise<AlertStatus> {
+  const regionName = process.env.ALERT_REGION_NAME?.trim() || "Івано-Франківська область";
+  const uid = process.env.ALERT_REGION_UID?.trim() || "13";
+  return fetchRegionAlertStatus(`alerts:primary:${regionName}`, regionName, uid);
+}
+
+export async function fetchSecondaryAlertStatus(): Promise<AlertStatus | null> {
+  const raw = process.env.ALERT_SECONDARY_REGION_NAME;
+  const trimmed = raw === undefined ? "м. Київ" : raw.trim();
+  if (!trimmed || /^(none|off|false|-)$/i.test(trimmed)) {
+    return null;
+  }
+  const primaryRegion = process.env.ALERT_REGION_NAME?.trim() || "Івано-Франківська область";
+  if (trimmed === primaryRegion) {
+    return null;
+  }
+  const uid = process.env.ALERT_SECONDARY_REGION_UID?.trim() || "31";
+  return fetchRegionAlertStatus(`alerts:secondary:${trimmed}`, trimmed, uid);
 }
 
 export function computeOutageSummary(halfHours: SlotState[], now: Date): string {
@@ -1265,6 +1332,7 @@ export async function fetchRightQuota(): Promise<ProviderQuota> {
 
 export function resetCollectorsStateForTests(): void {
   cacheStore.clear();
+  ubillingFeedCache = { fetchedAtMs: 0 };
   manualOutageOverride = null;
   pushedQuotas = {};
 }

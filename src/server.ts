@@ -5,6 +5,7 @@ import {
   fetchClaudeQuota,
   fetchOutages,
   fetchRightQuota,
+  fetchSecondaryAlertStatus,
   fetchWeather,
   getHolidaysForDate,
   setManualOutageOverride,
@@ -210,9 +211,10 @@ async function assembleData(batteryPct: number | null, charging: boolean): Promi
   const bottomMode = resolveBottomMode();
 
   if (bottomMode === "quotas") {
-    const [weather, alert, outages, leftQuota, rightQuota] = await Promise.all([
+    const [weather, alert, secondaryAlert, outages, leftQuota, rightQuota] = await Promise.all([
       fetchWeather(),
       fetchAlertStatus(),
+      fetchSecondaryAlertStatus(),
       fetchOutages(now),
       fetchClaudeQuota(),
       fetchRightQuota(),
@@ -224,6 +226,7 @@ async function assembleData(batteryPct: number | null, charging: boolean): Promi
       holidaysText: getHolidaysForDate(now),
       weather,
       alert,
+      secondaryAlert,
       outages,
       bottomMode,
       leftQuota,
@@ -231,10 +234,11 @@ async function assembleData(batteryPct: number | null, charging: boolean): Promi
     };
   }
 
-  const [weather, airQuality, alert, outages] = await Promise.all([
+  const [weather, airQuality, alert, secondaryAlert, outages] = await Promise.all([
     fetchWeather(),
     fetchAirQuality(),
     fetchAlertStatus(),
+    fetchSecondaryAlertStatus(),
     fetchOutages(now),
   ]);
 
@@ -246,6 +250,7 @@ async function assembleData(batteryPct: number | null, charging: boolean): Promi
     weather,
     airQuality,
     alert,
+    secondaryAlert,
     outages,
     bottomMode,
   };

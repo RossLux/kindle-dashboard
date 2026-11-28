@@ -508,47 +508,123 @@ function renderQuotaCard(
   return content;
 }
 
-function renderAlertBanner(alert: DashboardData["alert"]): string {
+function formatShortRegionLabel(regionName: string): string {
+  return regionName
+    .trim()
+    .replace(/^м\.\s*/i, "")
+    .replace(/\s+область$/i, " обл.");
+}
+
+function renderSecondaryAlertPill(
+  alert: DashboardData["alert"],
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+): string {
+  const cx = x + w / 2;
+  const label = truncateText(formatShortRegionLabel(alert.regionName), 14);
   const staleBadge = compactStaleBadge(alert.staleReason);
-  const y = 220;
-  const h = 54;
 
   if (alert.active === true) {
-    const subParts = [alert.regionName];
+    const title = truncateText(`${label.toUpperCase()} · ТРИВОГА`, 18);
+    const subParts: string[] = [];
     if (alert.sinceText) subParts.push(`з ${alert.sinceText}`);
+    else subParts.push("повітряна тривога");
     if (staleBadge) subParts.push(staleBadge);
-    const subline = truncateText(subParts.join(" · "), 56);
     return `
-      <rect x="18" y="${y}" width="564" height="${h}" rx="14" fill="#141414"/>
-      <text x="300" y="${y + 25}" text-anchor="middle" font-family="${FONT_STACK}" font-size="20.5" font-weight="800" fill="#FFFFFF">ПОВІТРЯНА ТРИВОГА</text>
-      <text x="300" y="${y + 44}" text-anchor="middle" font-family="${FONT_STACK}" font-size="13" font-weight="500" fill="#E0E0E0">${esc(subline)}</text>
+      <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="14" fill="#1F1F1F"/>
+      <text x="${cx}" y="${y + 24}" text-anchor="middle" font-family="${FONT_STACK}" font-size="${title.length > 15 ? 13 : 14}" font-weight="800" fill="#FFFFFF">${esc(title)}</text>
+      <text x="${cx}" y="${y + 42}" text-anchor="middle" font-family="${FONT_STACK}" font-size="11.5" font-weight="500" fill="#E0E0E0">${esc(truncateText(subParts.join(" · "), 22))}</text>
     `;
   }
 
   if (alert.active === null) {
-    const reasonLine = truncateText(
-      alert.staleReason ? `${alert.regionName} · ${alert.staleReason}` : alert.regionName,
-      58,
-    );
     return `
-      <rect x="18" y="${y}" width="564" height="${h}" rx="14" fill="#E6E6E6" stroke="#141414" stroke-width="2.5" stroke-dasharray="8 5"/>
-      <text x="300" y="${y + 25}" text-anchor="middle" font-family="${FONT_STACK}" font-size="18.5" font-weight="700" fill="#141414">СТАТУС ТРИВОГИ НЕВІДОМИЙ</text>
-      <text x="300" y="${y + 44}" text-anchor="middle" font-family="${FONT_STACK}" font-size="12.5" font-weight="500" fill="#383838">${esc(reasonLine)}</text>
+      <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="14" fill="#E6E6E6" stroke="#303030" stroke-width="1.8" stroke-dasharray="6 4"/>
+      <text x="${cx}" y="${y + 24}" text-anchor="middle" font-family="${FONT_STACK}" font-size="14" font-weight="700" fill="#1E1E1E">${esc(label)}</text>
+      <text x="${cx}" y="${y + 42}" text-anchor="middle" font-family="${FONT_STACK}" font-size="11.5" font-weight="500" fill="#444444">невідомо</text>
     `;
   }
 
   if (staleBadge) {
     return `
-      <rect x="18" y="${y}" width="564" height="${h}" rx="14" fill="#C6C6C6" stroke="#303030" stroke-width="2" stroke-dasharray="6 4"/>
-      <text x="300" y="${y + 25}" text-anchor="middle" font-family="${FONT_STACK}" font-size="19.5" font-weight="700" fill="#1C1C1C">Тривоги немає</text>
-      <text x="300" y="${y + 44}" text-anchor="middle" font-family="${FONT_STACK}" font-size="12.5" font-weight="500" fill="#383838">${esc(truncateText(`${alert.regionName} · ${staleBadge}`, 56))}</text>
+      <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="14" fill="#CACACA" stroke="#4A4A4A" stroke-width="1.5" stroke-dasharray="5 3"/>
+      <text x="${cx}" y="${y + 24}" text-anchor="middle" font-family="${FONT_STACK}" font-size="14" font-weight="700" fill="#222222">${esc(label)}</text>
+      <text x="${cx}" y="${y + 42}" text-anchor="middle" font-family="${FONT_STACK}" font-size="11.5" font-weight="500" fill="#444444">${esc(truncateText(staleBadge, 20))}</text>
     `;
   }
 
   return `
-    <rect x="18" y="${y}" width="564" height="${h}" rx="14" fill="#B5B5B5"/>
-    <text x="300" y="${y + 35}" text-anchor="middle" font-family="${FONT_STACK}" font-size="22.5" font-weight="700" fill="#1E1E1E">Тривоги немає</text>
+    <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="14" fill="#CBCBCB" stroke="#9A9A9A" stroke-width="1.4"/>
+    <text x="${cx}" y="${y + 24}" text-anchor="middle" font-family="${FONT_STACK}" font-size="14.5" font-weight="700" fill="#222222">${esc(label)}</text>
+    <text x="${cx}" y="${y + 42}" text-anchor="middle" font-family="${FONT_STACK}" font-size="11.5" font-weight="500" fill="#464646">тривоги немає</text>
   `;
+}
+
+function renderAlertBanner(
+  alert: DashboardData["alert"],
+  secondaryAlert?: DashboardData["secondaryAlert"],
+): string {
+  const staleBadge = compactStaleBadge(alert.staleReason);
+  const y = 220;
+  const h = 54;
+  const hasSecondary = Boolean(secondaryAlert);
+  const x = 18;
+  const w = hasSecondary ? 374 : 564;
+  const cx = x + w / 2;
+  const shortPrimary = formatShortRegionLabel(alert.regionName);
+  const maxSubChars = hasSecondary ? 38 : 56;
+
+  let primarySvg = "";
+  if (alert.active === true) {
+    const subParts = [hasSecondary ? shortPrimary : alert.regionName];
+    if (alert.sinceText) subParts.push(`з ${alert.sinceText}`);
+    if (staleBadge) subParts.push(staleBadge);
+    const subline = truncateText(subParts.join(" · "), maxSubChars);
+    primarySvg = `
+      <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="14" fill="#141414"/>
+      <text x="${cx}" y="${y + 25}" text-anchor="middle" font-family="${FONT_STACK}" font-size="${hasSecondary ? 19.5 : 20.5}" font-weight="800" fill="#FFFFFF">ПОВІТРЯНА ТРИВОГА</text>
+      <text x="${cx}" y="${y + 44}" text-anchor="middle" font-family="${FONT_STACK}" font-size="12.5" font-weight="500" fill="#E0E0E0">${esc(subline)}</text>
+    `;
+  } else if (alert.active === null) {
+    const reasonLine = truncateText(
+      alert.staleReason
+        ? `${hasSecondary ? shortPrimary : alert.regionName} · ${alert.staleReason}`
+        : hasSecondary
+          ? shortPrimary
+          : alert.regionName,
+      maxSubChars,
+    );
+    primarySvg = `
+      <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="14" fill="#E6E6E6" stroke="#141414" stroke-width="2.5" stroke-dasharray="8 5"/>
+      <text x="${cx}" y="${y + 25}" text-anchor="middle" font-family="${FONT_STACK}" font-size="${hasSecondary ? 16.5 : 18.5}" font-weight="700" fill="#141414">СТАТУС ТРИВОГИ НЕВІДОМИЙ</text>
+      <text x="${cx}" y="${y + 44}" text-anchor="middle" font-family="${FONT_STACK}" font-size="12" font-weight="500" fill="#383838">${esc(reasonLine)}</text>
+    `;
+  } else if (staleBadge) {
+    primarySvg = `
+      <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="14" fill="#C6C6C6" stroke="#303030" stroke-width="2" stroke-dasharray="6 4"/>
+      <text x="${cx}" y="${y + 25}" text-anchor="middle" font-family="${FONT_STACK}" font-size="19" font-weight="700" fill="#1C1C1C">Тривоги немає</text>
+      <text x="${cx}" y="${y + 44}" text-anchor="middle" font-family="${FONT_STACK}" font-size="12" font-weight="500" fill="#383838">${esc(truncateText(`${hasSecondary ? shortPrimary : alert.regionName} · ${staleBadge}`, maxSubChars))}</text>
+    `;
+  } else if (hasSecondary) {
+    primarySvg = `
+      <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="14" fill="#B5B5B5"/>
+      <text x="${cx}" y="${y + 25}" text-anchor="middle" font-family="${FONT_STACK}" font-size="20" font-weight="700" fill="#181818">Тривоги немає</text>
+      <text x="${cx}" y="${y + 44}" text-anchor="middle" font-family="${FONT_STACK}" font-size="12.5" font-weight="500" fill="#383838">${esc(truncateText(shortPrimary, maxSubChars))}</text>
+    `;
+  } else {
+    primarySvg = `
+      <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="14" fill="#B5B5B5"/>
+      <text x="${cx}" y="${y + 35}" text-anchor="middle" font-family="${FONT_STACK}" font-size="22.5" font-weight="700" fill="#1E1E1E">Тривоги немає</text>
+    `;
+  }
+
+  if (!secondaryAlert) {
+    return primarySvg;
+  }
+
+  return `${primarySvg}\n${renderSecondaryAlertPill(secondaryAlert, 402, y, 180, h)}`;
 }
 
 function renderSlotsBar(
@@ -737,7 +813,7 @@ export function buildDashboardSvg(
     <text x="300" y="206" text-anchor="middle" font-family="${FONT_STACK}" font-size="${holidaysFontSize}" font-weight="600" fill="#363636">${esc(holidaysLabel)}</text>
 
     <!-- 3. Плашка повітряної тривоги -->
-    ${renderAlertBanner(data.alert)}
+    ${renderAlertBanner(data.alert, data.secondaryAlert)}
 
     <!-- 4. Картка графіка відключень (Сьогодні + Завтра + підсумок годин) -->
     <rect x="18" y="288" width="564" height="226" rx="16" fill="#C6C6C6"/>
