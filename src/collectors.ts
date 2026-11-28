@@ -1,4 +1,5 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, rename, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import type {
   AlertStatus,
@@ -60,8 +61,13 @@ export function formatKyivHHMM(ms: number): string {
   return `${String(clk.hour).padStart(2, "0")}:${String(clk.minute).padStart(2, "0")}`;
 }
 
+export function getKyivDateKey(date: Date): string {
+  const clk = getKyivClock(date);
+  return `${clk.year}-${clk.month}-${clk.day}`;
+}
+
 // --- Універсальний Stale-While-Revalidate кеш з Backoff для 429 ---
-class HttpRateLimitError extends Error {
+export class HttpRateLimitError extends Error {
   constructor(
     message: string,
     public readonly retryAfterSec?: number,
@@ -71,11 +77,42 @@ class HttpRateLimitError extends Error {
   }
 }
 
+export function parseRetryAfterSec(headerValue: string | null): number | undefined {
+  if (!headerValue) return undefined;
+  const trimmed = headerValue.trim();
+  if (!trimmed) return undefined;
+
+  const numeric = Number(trimmed);
+  if (Number.isFinite(numeric) && numeric > 0) {
+    return Math.min(900, Math.max(30, Math.round(numeric)));
+  }
+
+  const parsedMs = Date.parse(trimmed);
+  if (Number.isFinite(parsedMs)) {
+    const deltaSec = Math.round((parsedMs - Date.now()) / 1000);
+    if (deltaSec > 0) {
+      return Math.min(900, Math.max(30, deltaSec));
+    }
+  }
+  return undefined;
+}
+
+function assertOkOrRateLimit(res: Response, label: string): void {
+  if (res.status === 429) {
+    const retryAfterSec = parseRetryAfterSec(res.headers.get("retry-after"));
+    throw new HttpRateLimitError(`${label} 429`, retryAfterSec);
+  }
+  if (!res.ok) {
+    throw new Error(`${label} HTTP ${res.status}`);
+  }
+}
+
 interface CacheSlot<T> {
   value?: T;
   fetchedAtMs: number;
   nextAllowedAtMs: number;
   consecutive429: number;
+  lastError?: string;
   inFlight?: Promise<T>;
 }
 
@@ -95,12 +132,17 @@ async function withSwrCache<T extends { staleReason?: string }>(
   };
   cacheStore.set(key, slot);
 
-  // Свіжий кеш або активне вікно backoff
+  // Свіжий кеш або активне вікно backoff (навіть при холодному старті)
   if (slot.value && nowMs < Math.max(slot.fetchedAtMs + ttlMs, slot.nextAllowedAtMs)) {
     if (nowMs < slot.nextAllowedAtMs && nowMs >= slot.fetchedAtMs + ttlMs) {
-      return { ...slot.value, staleReason: `кеш ${formatKyivHHMM(slot.fetchedAtMs)}` };
+      const errSuffix = slot.lastError ? ` (${slot.lastError.slice(0, 22)})` : "";
+      return { ...slot.value, staleReason: `кеш ${formatKyivHHMM(slot.fetchedAtMs)}${errSuffix}` };
     }
     return slot.value;
+  }
+
+  if (!slot.value && nowMs < slot.nextAllowedAtMs) {
+    return fallbackFactory(slot.lastError || "backoff");
   }
 
   if (slot.inFlight) return slot.inFlight;
@@ -112,20 +154,21 @@ async function withSwrCache<T extends { staleReason?: string }>(
       slot.fetchedAtMs = Date.now();
       slot.nextAllowedAtMs = 0;
       slot.consecutive429 = 0;
+      slot.lastError = undefined;
       return fresh;
     } catch (err) {
       const failedAt = Date.now();
       if (err instanceof HttpRateLimitError) {
         slot.consecutive429 += 1;
         const expSec = Math.min(900, 180 * 2 ** (slot.consecutive429 - 1)); // 3m -> 6m -> 12m -> 15m
-        const waitSec =
-          err.retryAfterSec && err.retryAfterSec > 30 ? err.retryAfterSec : expSec;
+        const waitSec = err.retryAfterSec ?? expSec;
         slot.nextAllowedAtMs = failedAt + waitSec * 1000;
       } else {
         slot.nextAllowedAtMs = failedAt + 60_000;
       }
 
       const msg = err instanceof Error ? err.message : String(err);
+      slot.lastError = msg;
       if (slot.value) {
         return {
           ...slot.value,
@@ -193,17 +236,70 @@ export async function fetchWeather(): Promise<WeatherStatus> {
       const lon = process.env.WEATHER_LON || "24.5531";
       const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,weather_code&timezone=Europe%2FKyiv`;
       const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      assertOkOrRateLimit(res, "weather");
       const data = (await res.json()) as {
-        current?: { temperature_2m?: number; weather_code?: number };
+        current?: { temperature_2m?: unknown; weather_code?: unknown };
       };
+      if (typeof data.current?.temperature_2m !== "number" || !Number.isFinite(data.current.temperature_2m)) {
+        throw new Error("погода без температури");
+      }
+      const rounded = Math.round(data.current.temperature_2m);
+      const code =
+        typeof data.current.weather_code === "number" && Number.isFinite(data.current.weather_code)
+          ? data.current.weather_code
+          : 3;
       return {
-        tempC: Math.round(data.current?.temperature_2m ?? 0),
-        description: mapWmoCode(data.current?.weather_code ?? 3),
+        tempC: rounded === 0 ? 0 : rounded,
+        description: mapWmoCode(code),
       };
     },
-    (reason) => ({ tempC: 0, description: "немає даних", staleReason: `погода: ${reason}` }),
+    (reason) => ({ tempC: null, description: "немає даних", staleReason: reason }),
   );
+}
+
+function parseAlertSinceText(changed: unknown): string | undefined {
+  if (typeof changed !== "string" || !changed.trim()) return undefined;
+  const trimmed = changed.trim();
+  // Якщо є явний timezone offset або Z — конвертуємо в Europe/Kyiv
+  if (/[zZ]|[+-]\d{2}:?\d{2}$/.test(trimmed)) {
+    const ms = Date.parse(trimmed);
+    if (Number.isFinite(ms)) return formatKyivHHMM(ms);
+  }
+  const m = trimmed.match(/(\d{2}:\d{2})/);
+  return m ? m[1] : undefined;
+}
+
+async function fetchAlertFromAlertsInUa(token: string, regionName: string): Promise<AlertStatus> {
+  const uid = process.env.ALERT_REGION_UID || "13";
+  const res = await fetch(
+    `https://api.alerts.in.ua/v1/iot/active_air_raid_alerts/${encodeURIComponent(uid)}.json?token=${encodeURIComponent(token)}`,
+    { signal: AbortSignal.timeout(6000) },
+  );
+  assertOkOrRateLimit(res, "alerts.in.ua");
+  const flag = (await res.json()) as unknown;
+  if (flag !== "A" && flag !== "P" && flag !== "N") {
+    throw new Error(`alerts.in.ua невалідна відповідь`);
+  }
+  return { active: flag === "A" || flag === "P", regionName };
+}
+
+async function fetchAlertFromUbilling(regionName: string): Promise<AlertStatus> {
+  const res = await fetch("https://ubilling.net.ua/aerialalerts/", {
+    signal: AbortSignal.timeout(6000),
+  });
+  assertOkOrRateLimit(res, "ubilling");
+  const body = (await res.json()) as {
+    states?: Record<string, { alertnow?: unknown; changed?: unknown }>;
+  };
+  const state = body.states?.[regionName];
+  if (!state || typeof state.alertnow !== "boolean") {
+    throw new Error(`регіон "${regionName}" не знайдено`);
+  }
+  return {
+    active: state.alertnow,
+    regionName,
+    sinceText: parseAlertSinceText(state.changed),
+  };
 }
 
 export async function fetchAlertStatus(): Promise<AlertStatus> {
@@ -214,32 +310,29 @@ export async function fetchAlertStatus(): Promise<AlertStatus> {
     async () => {
       const token = process.env.ALERTS_TOKEN?.trim();
       if (token) {
-        const uid = process.env.ALERT_REGION_UID || "13";
-        const res = await fetch(
-          `https://api.alerts.in.ua/v1/iot/active_air_raid_alerts/${uid}.json?token=${encodeURIComponent(token)}`,
-          { signal: AbortSignal.timeout(6000) },
-        );
-        if (!res.ok) throw new Error(`alerts HTTP ${res.status}`);
-        const flag = (await res.json()) as string;
-        return { active: flag === "A" || flag === "P", regionName };
+        try {
+          return await fetchAlertFromAlertsInUa(token, regionName);
+        } catch (primaryErr) {
+          // Резервний публічний канал ubilling при збої alerts.in.ua
+          try {
+            return await fetchAlertFromUbilling(regionName);
+          } catch (fallbackErr) {
+            const pMsg = primaryErr instanceof Error ? primaryErr.message : String(primaryErr);
+            const fMsg = fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr);
+            if (primaryErr instanceof HttpRateLimitError || fallbackErr instanceof HttpRateLimitError) {
+              const retrySec =
+                (primaryErr instanceof HttpRateLimitError ? primaryErr.retryAfterSec : undefined) ??
+                (fallbackErr instanceof HttpRateLimitError ? fallbackErr.retryAfterSec : undefined);
+              throw new HttpRateLimitError(`${pMsg}; ${fMsg}`, retrySec);
+            }
+            throw new Error(`${pMsg}; ${fMsg}`);
+          }
+        }
       }
 
-      const res = await fetch("https://ubilling.net.ua/aerialalerts/", {
-        signal: AbortSignal.timeout(6000),
-      });
-      if (!res.ok) throw new Error(`ubilling HTTP ${res.status}`);
-      const body = (await res.json()) as {
-        states?: Record<string, { alertnow?: boolean; changed?: string }>;
-      };
-      const state = body.states?.[regionName];
-      if (!state) throw new Error(`регіон "${regionName}" не знайдено`);
-      return {
-        active: Boolean(state.alertnow),
-        regionName,
-        sinceText: state.changed ? state.changed.slice(11, 16) : undefined,
-      };
+      return await fetchAlertFromUbilling(regionName);
     },
-    (reason) => ({ active: false, regionName, staleReason: reason }),
+    (reason) => ({ active: null, regionName, staleReason: reason }),
   );
 }
 
@@ -260,27 +353,65 @@ export function computeOutageSummary(halfHours: SlotState[], now: Date): string 
     }
     return "вимкнено до кінця доби";
   }
+
   for (let i = curIdx + 1; i < 48; i++) {
     if (halfHours[i] === "off") return `вимкнуть о ${idxToTime(i)}`;
   }
-  return halfHours.some((s) => s === "off") ? "відключень більше немає" : "без відключень";
+
+  if (current === "maybe") {
+    return "можливе відключення";
+  }
+  if (halfHours.some((s) => s === "off")) {
+    return "відключень більше немає";
+  }
+  if (halfHours.some((s) => s === "maybe")) {
+    return "можливі відключення";
+  }
+  return "без відключень";
 }
 
-let manualOutageOverride: { schedule: OutageSchedule; updatedAtMs: number } | null = null;
+let manualOutageOverride: {
+  schedule: OutageSchedule;
+  updatedAtMs: number;
+  kyivDate: string;
+} | null = null;
 
-export function setManualOutageOverride(schedule: OutageSchedule): void {
-  manualOutageOverride = { schedule, updatedAtMs: Date.now() };
+export function setManualOutageOverride(schedule: OutageSchedule, now = new Date()): void {
+  manualOutageOverride = {
+    schedule: { ...schedule, loadFailed: false },
+    updatedAtMs: now.getTime(),
+    kyivDate: getKyivDateKey(now),
+  };
 }
 
-function parseOeIfIntervals(
+function parseClockMinutes(raw: string): number | null {
+  if (typeof raw !== "string") return null;
+  const m = raw.trim().match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) return null;
+  const hh = Number(m[1]);
+  const mm = Number(m[2]);
+  if (!Number.isInteger(hh) || !Number.isInteger(mm)) return null;
+  if (hh === 24 && mm === 0) return 1440;
+  if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return null;
+  return hh * 60 + mm;
+}
+
+export function parseOeIfIntervals(
   intervals: Array<{ from: string; to: string; status: number }>,
 ): SlotState[] {
   const halfHours: SlotState[] = Array(48).fill("on");
   for (const item of intervals) {
-    const [fh, fm] = item.from.split(":").map(Number);
-    const [th, tm] = item.to.split(":").map(Number);
-    const startSlot = fh * 2 + (fm >= 30 ? 1 : 0);
-    const endSlot = th === 0 && tm === 0 ? 48 : th * 2 + (tm >= 30 ? 1 : 0);
+    const startMin = parseClockMinutes(item.from);
+    const rawEndMin = parseClockMinutes(item.to);
+    if (startMin === null || rawEndMin === null) continue;
+
+    // Якщо інтервал закінчується о "00:00" після старту (напр. 22:00..00:00) — це кінець доби (1440)
+    // Якщо 00:00..00:00 — порожній інтервал, пропускаємо (не трактуємо як 24-год блекаут)
+    const endMin = rawEndMin === 0 && startMin > 0 ? 1440 : rawEndMin;
+    if (endMin <= startMin) continue;
+
+    const startSlot = Math.floor(startMin / 30);
+    const endSlot = Math.ceil(endMin / 30);
     const state: SlotState = item.status === 1 ? "off" : item.status === 2 ? "maybe" : "on";
     for (let s = Math.max(0, startSlot); s < Math.min(48, endSlot); s++) {
       halfHours[s] = state;
@@ -292,16 +423,31 @@ function parseOeIfIntervals(
 export async function fetchOutages(now: Date): Promise<OutageSchedule> {
   const queue = process.env.OUTAGE_QUEUE || "2.2";
   const provider = (process.env.OUTAGE_PROVIDER || "prykarpattia").toLowerCase();
+  const todayKey = getKyivDateKey(now);
 
-  if (provider === "manual" && manualOutageOverride) {
+  if (provider === "manual") {
+    if (!manualOutageOverride) {
+      return {
+        queue,
+        halfHours: Array(48).fill("maybe"),
+        statusText: "очікує ручний графік",
+        loadFailed: true,
+        staleReason: "немає даних",
+      };
+    }
+    const isPrevDay = manualOutageOverride.kyivDate !== todayKey;
     return {
       ...manualOutageOverride.schedule,
+      loadFailed: false,
       statusText: computeOutageSummary(manualOutageOverride.schedule.halfHours, now),
+      staleReason: isPrevDay
+        ? `ручний за ${manualOutageOverride.kyivDate}`
+        : manualOutageOverride.schedule.staleReason,
     };
   }
 
   const cached = await withSwrCache<OutageSchedule>(
-    `outages:${provider}:${queue}`,
+    `outages:${provider}:${queue}:${todayKey}`,
     5 * 60_000,
     async () => {
       if (provider === "prykarpattia") {
@@ -313,6 +459,7 @@ export async function fetchOutages(now: Date): Promise<OutageSchedule> {
         };
         const clk = getKyivClock(now);
         const todayKyiv = `${clk.day}.${clk.month}.${clk.year}`;
+        let directFailureReason = "";
 
         // Спроба 1: прямий GET за чергою
         const directRes = await fetch(
@@ -320,14 +467,34 @@ export async function fetchOutages(now: Date): Promise<OutageSchedule> {
           { headers: oeHeaders, signal: AbortSignal.timeout(8000) },
         );
 
+        if (directRes.status === 429) {
+          throw new HttpRateLimitError(
+            "OE IF 429",
+            parseRetryAfterSec(directRes.headers.get("retry-after")),
+          );
+        }
+
         if (directRes.ok) {
           const payload = (await directRes.json()) as Array<{
             eventDate?: string;
             queues?: Record<string, Array<{ from: string; to: string; status: number }>>;
           }>;
-          const dayRecord = payload.find((d) => d.eventDate === todayKyiv) ?? payload[0];
-          const halfHours = parseOeIfIntervals(dayRecord?.queues?.[queue] ?? []);
-          return { queue, halfHours, statusText: computeOutageSummary(halfHours, now) };
+          const dayRecord = Array.isArray(payload)
+            ? payload.find((d) => d.eventDate === todayKyiv)
+            : undefined;
+          const queueIntervals = dayRecord?.queues?.[queue];
+          if (Array.isArray(queueIntervals)) {
+            const halfHours = parseOeIfIntervals(queueIntervals);
+            return {
+              queue,
+              halfHours,
+              statusText: computeOutageSummary(halfHours, now),
+              loadFailed: false,
+            };
+          }
+          directFailureReason = `OE IF: немає даних за ${todayKyiv}`;
+        } else {
+          directFailureReason = `OE IF HTTP ${directRes.status}`;
         }
 
         // Спроба 2: резервний POST /schedule-by-search за особовим рахунком (якщо задано OE_IF_ACCOUNT_NUMBER)
@@ -343,42 +510,76 @@ export async function fetchOutages(now: Date): Promise<OutageSchedule> {
             body: body.toString(),
             signal: AbortSignal.timeout(8000),
           });
-          if (!searchRes.ok) throw new Error(`OE IF search HTTP ${searchRes.status}`);
+          assertOkOrRateLimit(searchRes, "OE IF search");
           const data = (await searchRes.json()) as {
             current?: { queue?: number; subQueue?: number };
             graphs?: {
               today?: { hoursList?: Array<{ from: string; to: string; status: number }> };
             };
           };
+          const hoursList = data.graphs?.today?.hoursList;
+          if (!Array.isArray(hoursList)) {
+            throw new Error("OE IF search: відсутній hoursList");
+          }
           const detectedQueue =
             data.current?.queue && data.current?.subQueue
               ? `${data.current.queue}.${data.current.subQueue}`
               : queue;
-          const halfHours = parseOeIfIntervals(data.graphs?.today?.hoursList ?? []);
+          const halfHours = parseOeIfIntervals(hoursList);
           return {
             queue: detectedQueue,
             halfHours,
             statusText: computeOutageSummary(halfHours, now),
+            loadFailed: false,
           };
         }
 
-        throw new Error(`OE IF HTTP ${directRes.status}`);
+        throw new Error(directFailureReason || "OE IF помилка");
       }
 
       if (provider === "yasno") {
         const regionId = process.env.YASNO_REGION_ID || "25";
         const dsoId = process.env.YASNO_DSO_ID || "902";
-        const url = `https://app.yasno.ua/api/blackout-service/public/shutdowns/regions/${regionId}/dsos/${dsoId}/planned-outages`;
+        const url = `https://app.yasno.ua/api/blackout-service/public/shutdowns/regions/${encodeURIComponent(regionId)}/dsos/${encodeURIComponent(dsoId)}/planned-outages`;
         const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
-        if (!res.ok) throw new Error(`YASNO HTTP ${res.status}`);
+        assertOkOrRateLimit(res, "YASNO");
         const json = (await res.json()) as Record<
           string,
-          { today?: { slots?: Array<{ start: number; end: number; type: string }> } }
+          {
+            today?: {
+              status?: string;
+              slots?: Array<{ start: number; end: number; type: string }>;
+            };
+          }
         >;
-        const slots = json[queue]?.today?.slots;
-        if (!slots) throw new Error(`чергу ${queue} не знайдено`);
+        const today = json[queue]?.today;
+        if (!today) throw new Error(`чергу ${queue} не знайдено`);
+
+        if (today.status === "EmergencyShutdowns") {
+          return {
+            queue,
+            halfHours: Array(48).fill("maybe"),
+            statusText: "екстрені відключення",
+            loadFailed: true,
+            staleReason: "Екстрені відключення (без графіка)",
+          };
+        }
+        if (today.status === "WaitingForSchedule") {
+          return {
+            queue,
+            halfHours: Array(48).fill("maybe"),
+            statusText: "очікує графік",
+            loadFailed: true,
+            staleReason: "YASNO формує графік",
+          };
+        }
+        if (!Array.isArray(today.slots)) {
+          throw new Error(`чергу ${queue}: немає слотів`);
+        }
+
         const halfHours: SlotState[] = Array(48).fill("on");
-        for (const slot of slots) {
+        for (const slot of today.slots) {
+          if (!Number.isFinite(slot.start) || !Number.isFinite(slot.end)) continue;
           const sIdx = Math.floor(slot.start / 30);
           const eIdx = Math.ceil(slot.end / 30);
           const st: SlotState =
@@ -389,15 +590,21 @@ export async function fetchOutages(now: Date): Promise<OutageSchedule> {
                 : "on";
           for (let i = Math.max(0, sIdx); i < Math.min(48, eIdx); i++) halfHours[i] = st;
         }
-        return { queue, halfHours, statusText: computeOutageSummary(halfHours, now) };
+        return {
+          queue,
+          halfHours,
+          statusText: computeOutageSummary(halfHours, now),
+          loadFailed: false,
+        };
       }
 
       throw new Error(`невідомий OUTAGE_PROVIDER="${provider}"`);
     },
     (reason) => {
-      if (manualOutageOverride) {
+      if (manualOutageOverride && manualOutageOverride.kyivDate === todayKey) {
         return {
           ...manualOutageOverride.schedule,
+          loadFailed: false,
           staleReason: `ручний кеш ${formatKyivHHMM(manualOutageOverride.updatedAtMs)}`,
         };
       }
@@ -405,17 +612,21 @@ export async function fetchOutages(now: Date): Promise<OutageSchedule> {
         queue,
         halfHours: Array(48).fill("maybe"),
         statusText: "збій завантаження графіка",
+        loadFailed: true,
         staleReason: reason,
       };
     },
   );
 
+  // Ніколи не перезаписуємо статус помилки на "без відключень"
+  if (cached.loadFailed) {
+    return cached;
+  }
+
   // Завжди перераховуємо підпис "вимкнуть / увімкнуть" відносно поточного часу рендеру
   return {
     ...cached,
-    statusText: cached.staleReason?.startsWith("збій")
-      ? cached.statusText
-      : computeOutageSummary(cached.halfHours, now),
+    statusText: computeOutageSummary(cached.halfHours, now),
   };
 }
 
@@ -430,8 +641,20 @@ export function updatePushedQuotas(payload: {
   right?: ProviderQuota;
 }): void {
   const nowMs = Date.now();
-  if (payload.left) pushedQuotas.left = { quota: payload.left, atMs: nowMs };
-  if (payload.right) pushedQuotas.right = { quota: payload.right, atMs: nowMs };
+  if (payload.left) {
+    const atMs =
+      typeof payload.left.fetchedAtMs === "number" && Number.isFinite(payload.left.fetchedAtMs)
+        ? Math.min(nowMs, payload.left.fetchedAtMs)
+        : nowMs;
+    pushedQuotas.left = { quota: payload.left, atMs };
+  }
+  if (payload.right) {
+    const atMs =
+      typeof payload.right.fetchedAtMs === "number" && Number.isFinite(payload.right.fetchedAtMs)
+        ? Math.min(nowMs, payload.right.fetchedAtMs)
+        : nowMs;
+    pushedQuotas.right = { quota: payload.right, atMs };
+  }
 }
 
 async function maybeRefreshClaudeToken(
@@ -470,13 +693,15 @@ async function maybeRefreshClaudeToken(
     refreshToken: refreshed.refresh_token ?? oauthObj.refreshToken,
     expiresAt: Date.now() + (refreshed.expires_in ?? 3600) * 1000,
   };
-  await writeFile(credPath, JSON.stringify(fullRaw, null, 2), { mode: 0o600 });
+  const tmpPath = `${credPath}.tmp.${process.pid}`;
+  await writeFile(tmpPath, JSON.stringify(fullRaw, null, 2), { mode: 0o600 });
+  await rename(tmpPath, credPath);
   return refreshed.access_token;
 }
 
 export async function fetchClaudeQuota(): Promise<ProviderQuota> {
   if (pushedQuotas.left) {
-    const ageMin = Math.round((Date.now() - pushedQuotas.left.atMs) / 60_000);
+    const ageMin = Math.max(0, Math.round((Date.now() - pushedQuotas.left.atMs) / 60_000));
     return {
       ...pushedQuotas.left.quota,
       staleReason: ageMin > 20 ? `пуш ${ageMin} хв тому` : pushedQuotas.left.quota.staleReason,
@@ -487,9 +712,8 @@ export async function fetchClaudeQuota(): Promise<ProviderQuota> {
     "quota:claude",
     3 * 60_000,
     async () => {
-      const home = process.env.HOME || "/root";
       const credPath =
-        process.env.CLAUDE_CREDENTIALS_PATH || join(home, ".claude", ".credentials.json");
+        process.env.CLAUDE_CREDENTIALS_PATH || join(homedir(), ".claude", ".credentials.json");
       const raw = await readFile(credPath, "utf8");
       const parsed = JSON.parse(raw) as {
         claudeAiOauth?: { accessToken?: string; refreshToken?: string; expiresAt?: number };
@@ -507,35 +731,34 @@ export async function fetchClaudeQuota(): Promise<ProviderQuota> {
         signal: AbortSignal.timeout(8000),
       });
 
-      if (res.status === 429) {
-        const retryHeader = Number(res.headers.get("retry-after") || "0");
-        throw new HttpRateLimitError("429 rate limit", retryHeader || undefined);
-      }
-      if (!res.ok) throw new Error(`Anthropic HTTP ${res.status}`);
+      assertOkOrRateLimit(res, "Anthropic");
 
       const usage = (await res.json()) as {
-        five_hour?: { utilization: number; resets_at: string };
-        seven_day?: { utilization: number; resets_at: string };
+        five_hour?: { utilization: number; resets_at?: string | null };
+        seven_day?: { utilization: number; resets_at?: string | null };
       };
 
       const windows: QuotaWindow[] = [];
-      if (usage.five_hour) {
+      if (usage.five_hour && typeof usage.five_hour.utilization === "number") {
         windows.push({
           label: "5 год",
           usedPct: Math.round(usage.five_hour.utilization),
-          resetsAtIso: usage.five_hour.resets_at,
+          resetsAtIso: typeof usage.five_hour.resets_at === "string" ? usage.five_hour.resets_at : "",
           windowMinutes: 300,
         });
       }
-      if (usage.seven_day) {
+      if (usage.seven_day && typeof usage.seven_day.utilization === "number") {
         windows.push({
           label: "тиждень",
           usedPct: Math.round(usage.seven_day.utilization),
-          resetsAtIso: usage.seven_day.resets_at,
+          resetsAtIso: typeof usage.seven_day.resets_at === "string" ? usage.seven_day.resets_at : "",
           windowMinutes: 10080,
         });
       }
-      return { title: "Claude", icon: "claude", windows };
+      if (windows.length === 0) {
+        throw new Error("Anthropic: порожні вікна квот");
+      }
+      return { title: "Claude", icon: "claude", windows, fetchedAtMs: Date.now() };
     },
     (reason) => ({ title: "Claude", icon: "claude", windows: [], staleReason: reason }),
   );
@@ -543,7 +766,7 @@ export async function fetchClaudeQuota(): Promise<ProviderQuota> {
 
 export async function fetchCodexQuota(): Promise<ProviderQuota> {
   if (pushedQuotas.right) {
-    const ageMin = Math.round((Date.now() - pushedQuotas.right.atMs) / 60_000);
+    const ageMin = Math.max(0, Math.round((Date.now() - pushedQuotas.right.atMs) / 60_000));
     return {
       ...pushedQuotas.right.quota,
       staleReason: ageMin > 20 ? `пуш ${ageMin} хв тому` : pushedQuotas.right.quota.staleReason,
@@ -554,8 +777,7 @@ export async function fetchCodexQuota(): Promise<ProviderQuota> {
     "quota:codex",
     3 * 60_000,
     async () => {
-      const home = process.env.HOME || "/root";
-      const authPath = process.env.CODEX_AUTH_PATH || join(home, ".codex", "auth.json");
+      const authPath = process.env.CODEX_AUTH_PATH || join(homedir(), ".codex", "auth.json");
       const raw = await readFile(authPath, "utf8");
       const parsed = JSON.parse(raw) as {
         tokens?: { access_token?: string; account_id?: string };
@@ -574,48 +796,59 @@ export async function fetchCodexQuota(): Promise<ProviderQuota> {
         headers,
         signal: AbortSignal.timeout(8000),
       });
-      if (res.status === 429) {
-        const retryHeader = Number(res.headers.get("retry-after") || "0");
-        throw new HttpRateLimitError("429 rate limit", retryHeader || undefined);
-      }
-      if (!res.ok) throw new Error(`Codex HTTP ${res.status}`);
+      assertOkOrRateLimit(res, "Codex");
 
       const data = (await res.json()) as {
         rate_limit?: {
           primary_window?: {
             used_percent: number;
-            reset_at: number;
-            limit_window_seconds: number;
+            reset_at?: number;
+            limit_window_seconds?: number;
           };
           secondary_window?: {
             used_percent: number;
-            reset_at: number;
-            limit_window_seconds: number;
+            reset_at?: number;
+            limit_window_seconds?: number;
           };
         };
       };
 
       const windows: QuotaWindow[] = [];
       const sec = data.rate_limit?.secondary_window;
-      if (sec) {
+      if (sec && typeof sec.used_percent === "number") {
         windows.push({
           label: "тиждень",
           usedPct: Math.round(sec.used_percent),
-          resetsAtIso: new Date(sec.reset_at * 1000).toISOString(),
-          windowMinutes: Math.round((sec.limit_window_seconds || 604800) / 60),
+          resetsAtIso:
+            typeof sec.reset_at === "number" && Number.isFinite(sec.reset_at)
+              ? new Date(sec.reset_at * 1000).toISOString()
+              : "",
+          windowMinutes: Math.max(1, Math.round((sec.limit_window_seconds || 604800) / 60)),
         });
       }
       const pri = data.rate_limit?.primary_window;
-      if (pri && (!sec || pri.limit_window_seconds < 86400)) {
+      if (pri && typeof pri.used_percent === "number" && (!sec || (pri.limit_window_seconds ?? 18000) < 86400)) {
         windows.push({
           label: "5 год",
           usedPct: Math.round(pri.used_percent),
-          resetsAtIso: new Date(pri.reset_at * 1000).toISOString(),
-          windowMinutes: Math.round((pri.limit_window_seconds || 18000) / 60),
+          resetsAtIso:
+            typeof pri.reset_at === "number" && Number.isFinite(pri.reset_at)
+              ? new Date(pri.reset_at * 1000).toISOString()
+              : "",
+          windowMinutes: Math.max(1, Math.round((pri.limit_window_seconds || 18000) / 60)),
         });
       }
-      return { title: "Codex", icon: "codex", windows };
+      if (windows.length === 0) {
+        throw new Error("Codex: порожні вікна квот");
+      }
+      return { title: "Codex", icon: "codex", windows, fetchedAtMs: Date.now() };
     },
     (reason) => ({ title: "Codex", icon: "codex", windows: [], staleReason: reason }),
   );
+}
+
+export function resetCollectorsStateForTests(): void {
+  cacheStore.clear();
+  manualOutageOverride = null;
+  pushedQuotas = {};
 }

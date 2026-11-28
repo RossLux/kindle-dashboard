@@ -6,8 +6,8 @@ Wants=network-online.target
 [Service]
 Type=simple
 User=ubuntu
-WorkingDirectory=/home/ubuntu/kindle-dash
-EnvironmentFile=/home/ubuntu/kindle-dash/.env
+WorkingDirectory=/home/ubuntu/kindle-dashboard
+EnvironmentFile=/home/ubuntu/kindle-dashboard/.env
 ExecStart=/home/ubuntu/.bun/bin/bun run src/server.ts
 Restart=always
 RestartSec=5

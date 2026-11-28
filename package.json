@@ -7,7 +7,8 @@
     "start": "bun run src/server.ts",
     "dev": "bun --watch src/server.ts",
     "push:mac": "bun run scripts/push-from-mac.ts",
-    "typecheck": "bun x tsc --noEmit"
+    "typecheck": "bun x tsc --noEmit",
+    "test": "bun test"
   },
   "dependencies": {
     "@resvg/resvg-js": "^2.6.2",
