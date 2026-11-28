@@ -33,7 +33,7 @@ log_msg() {
 }
 
 FBINK_BIN=""
-for p in "$(command -v fbink 2>/dev/null)" /mnt/us/usbnet/bin/fbink /usr/local/bin/fbink /usr/bin/fbink /mnt/us/bin/fbink /mnt/us/linkss/bin/fbink /mnt/us/koreader/fbink; do
+for p in "$(command -v fbink 2>/dev/null)" /mnt/us/libkh/bin/fbink /var/local/kmc/bin/fbink /var/local/kmc/kindlepw2/bin/fbink /mnt/us/usbnet/bin/fbink /usr/local/bin/fbink /usr/bin/fbink /mnt/us/bin/fbink /mnt/us/linkss/bin/fbink /mnt/us/koreader/fbink; do
   if [ -n "$p" ] && [ -x "$p" ]; then
     FBINK_BIN="$p"
     break
