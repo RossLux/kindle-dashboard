@@ -2,6 +2,9 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import sharp from "sharp";
 import {
   computeOutageSummary,
+  computePowerHours,
+  formatOutageHoursSummary,
+  getKyivDateOffset,
   parseAntigravityUsage,
   parseOeIfIntervals,
   parseRetryAfterSec,
@@ -414,10 +417,120 @@ describe("Gemini (Antigravity /usage): JSON & TSV parser + sparkle icon", () => 
 
     const svg = buildDashboardSvg(
       makeSampleData({
+        bottomMode: "quotas",
         rightQuota: { title: "Gemini", icon: "gemini", windows },
       }),
     );
     expect(svg).toContain("Gemini");
     expect(svg).toContain("M 0,-12 C 1,-4 4,-1 12,0");
+  });
+});
+
+describe("Autonomous widgets: Forecast 3d, Air Quality & Tomorrow Outages", () => {
+  test("computePowerHours and formatOutageHoursSummary count 30-min slots accurately", () => {
+    const slots: SlotState[] = Array(48).fill("on");
+    for (let i = 0; i < 15; i++) slots[i] = "off"; // 7.5 год без світла, 16.5 год зі світлом
+    expect(computePowerHours(slots)).toEqual({ onHours: 16.5, offHours: 7.5, maybeHours: 0 });
+    expect(formatOutageHoursSummary(slots)).toBe("світло 16,5 год · без 7,5 год");
+
+    const allOn: SlotState[] = Array(48).fill("on");
+    expect(formatOutageHoursSummary(allOn)).toBe("24 год зі світлом");
+  });
+
+  test("getKyivDateOffset handles month and year rollovers cleanly", () => {
+    const dec31 = new Date("2026-12-31T23:30:00+02:00");
+    const nextDay = getKyivDateOffset(dec31, 1);
+    expect(nextDay.ddmmyyyy).toBe("01.01.2027");
+    expect(nextDay.ddmm).toBe("01.01");
+    expect(nextDay.iso).toBe("2027-01-01");
+  });
+
+  test("renders environment bottom cards (3-day forecast, sunrise/sunset, wind, EAQI, PM2.5, humidity, pressure) and tomorrow outage bar", async () => {
+    const tomorrowSlots: SlotState[] = Array.from({ length: 48 }, (_, i): SlotState =>
+      i >= 16 && i < 24 ? "off" : "on",
+    );
+    const envData = makeSampleData({
+      bottomMode: "environment",
+      weather: {
+        tempC: -4,
+        apparentTempC: -8,
+        humidityPct: 81,
+        pressureHpa: 1016,
+        windSpeedMs: 3.6,
+        sunriseHHMM: "07:51",
+        sunsetHHMM: "16:23",
+        description: "сніг",
+        daily: [
+          { dateIso: "2026-11-28", minTempC: -6, maxTempC: 0, weatherCode: 73, precipProbPct: 75 },
+          { dateIso: "2026-11-29", minTempC: -3, maxTempC: 3, weatherCode: 2, precipProbPct: 20 },
+          { dateIso: "2026-11-30", minTempC: -1, maxTempC: 5, weatherCode: 0, precipProbPct: 5 },
+        ],
+      },
+      airQuality: {
+        europeanAqi: 24,
+        pm25: 6.2,
+        pm10: 11.4,
+      },
+      outages: {
+        queue: "2.2",
+        halfHours: Array.from({ length: 48 }, (_, i): SlotState => (i >= 24 && i < 32 ? "off" : "on")),
+        statusText: "вимкнуть о 12:00",
+        tomorrow: {
+          dateLabel: "29.11",
+          halfHours: tomorrowSlots,
+          statusText: formatOutageHoursSummary(tomorrowSlots),
+        },
+        loadFailed: false,
+      },
+    });
+
+    const svg = buildDashboardSvg(envData, 1072, 1448);
+    expect(svg).toContain("Прогноз");
+    expect(svg).toContain("Сьогодні");
+    expect(svg).toContain("Завтра · 29.11");
+    expect(svg).toContain("світло 20 год · без 4 год");
+    expect(svg).toContain("Схід 07:51");
+    expect(svg).toContain("Захід 16:23");
+    expect(svg).toContain("3,6 м/с");
+    expect(svg).toContain("Повітря");
+    expect(svg).toContain("Задовільно");
+    expect(svg).toContain("6,2 мкг");
+    expect(svg).toContain("11,4 мкг");
+    expect(svg).toContain("81%");
+    expect(svg).toContain("762 мм");
+    expect(svg).toContain("відчувається -8°");
+    expect(svg).not.toContain("NaN");
+
+    // Перевіряємо строгий 1-channel 8-bit grayscale PNG на Kindle Voyage
+    const png = await renderKindlePng(envData, 1072, 1448);
+    const meta = await sharp(png).metadata();
+    expect(meta.width).toBe(1072);
+    expect(meta.height).toBe(1448);
+    expect(Number(meta.channels)).toBe(1);
+    expect(png[24]).toBe(8);
+    expect(png[25]).toBe(0);
+  });
+
+  test("handles missing tomorrow schedule and cold air-quality failure honestly without NaN", () => {
+    const svg = buildDashboardSvg(
+      makeSampleData({
+        bottomMode: "environment",
+        weather: { tempC: null, description: "немає даних", staleReason: "Open-Meteo HTTP 503" },
+        airQuality: { europeanAqi: null, pm25: null, pm10: null, staleReason: "AQI HTTP 503" },
+        outages: {
+          queue: "2.2",
+          halfHours: Array(48).fill("on"),
+          statusText: "без відключень",
+          tomorrow: null,
+          loadFailed: false,
+        },
+      }),
+      1072,
+      1448,
+    );
+    expect(svg).toContain("графік ще не опубліковано");
+    expect(svg).toContain("Немає даних");
+    expect(svg).toContain("AQI HTTP 503");
+    expect(svg).not.toContain("NaN");
   });
 });

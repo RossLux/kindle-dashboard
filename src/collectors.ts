@@ -2,8 +2,11 @@ import { readFile, rename, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type {
+  AirQualityStatus,
   AlertStatus,
+  ForecastDay,
   OutageSchedule,
+  OutageTomorrow,
   ProviderQuota,
   QuotaWindow,
   SlotState,
@@ -64,6 +67,27 @@ export function formatKyivHHMM(ms: number): string {
 export function getKyivDateKey(date: Date): string {
   const clk = getKyivClock(date);
   return `${clk.year}-${clk.month}-${clk.day}`;
+}
+
+export function getKyivDateOffset(
+  date: Date,
+  deltaDays: number,
+): { year: string; month: string; day: string; ddmmyyyy: string; ddmm: string; iso: string } {
+  const clk = getKyivClock(date);
+  const shifted = new Date(
+    Date.UTC(Number(clk.year), Number(clk.month) - 1, Number(clk.day) + deltaDays),
+  );
+  const year = String(shifted.getUTCFullYear());
+  const month = String(shifted.getUTCMonth() + 1).padStart(2, "0");
+  const day = String(shifted.getUTCDate()).padStart(2, "0");
+  return {
+    year,
+    month,
+    day,
+    ddmmyyyy: `${day}.${month}.${year}`,
+    ddmm: `${day}.${month}`,
+    iso: `${year}-${month}-${day}`,
+  };
 }
 
 // --- Універсальний Stale-While-Revalidate кеш з Backoff для 429 ---
@@ -227,33 +251,130 @@ function mapWmoCode(code: number): string {
   return "хмарно";
 }
 
+function parseOpenMeteoHHMM(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const m = raw.match(/T(\d{2}:\d{2})/);
+  return m ? m[1] : undefined;
+}
+
+function asFiniteNumber(val: unknown): number | null {
+  return typeof val === "number" && Number.isFinite(val) ? val : null;
+}
+
 export async function fetchWeather(): Promise<WeatherStatus> {
   return withSwrCache<WeatherStatus>(
     "weather",
     10 * 60_000,
     async () => {
-      const lat = process.env.WEATHER_LAT || "48.4483";
-      const lon = process.env.WEATHER_LON || "24.5531";
-      const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,weather_code&timezone=Europe%2FKyiv`;
+      const lat = process.env.WEATHER_LAT || "48.9226";
+      const lon = process.env.WEATHER_LON || "24.7111";
+      const url =
+        `https://api.open-meteo.com/v1/forecast?latitude=${encodeURIComponent(lat)}&longitude=${encodeURIComponent(lon)}` +
+        `&current=temperature_2m,apparent_temperature,relative_humidity_2m,pressure_msl,wind_speed_10m,weather_code` +
+        `&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,precipitation_probability_max` +
+        `&wind_speed_unit=ms&forecast_days=3&timezone=Europe%2FKyiv`;
       const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
       assertOkOrRateLimit(res, "weather");
       const data = (await res.json()) as {
-        current?: { temperature_2m?: unknown; weather_code?: unknown };
+        current?: {
+          temperature_2m?: unknown;
+          apparent_temperature?: unknown;
+          relative_humidity_2m?: unknown;
+          pressure_msl?: unknown;
+          wind_speed_10m?: unknown;
+          weather_code?: unknown;
+        };
+        daily?: {
+          time?: unknown[];
+          weather_code?: unknown[];
+          temperature_2m_min?: unknown[];
+          temperature_2m_max?: unknown[];
+          precipitation_probability_max?: unknown[];
+          sunrise?: unknown[];
+          sunset?: unknown[];
+        };
       };
-      if (typeof data.current?.temperature_2m !== "number" || !Number.isFinite(data.current.temperature_2m)) {
+      const rawTemp = asFiniteNumber(data.current?.temperature_2m);
+      if (rawTemp === null) {
         throw new Error("погода без температури");
       }
-      const rounded = Math.round(data.current.temperature_2m);
-      const code =
-        typeof data.current.weather_code === "number" && Number.isFinite(data.current.weather_code)
-          ? data.current.weather_code
-          : 3;
+      const rounded = Math.round(rawTemp);
+      const code = asFiniteNumber(data.current?.weather_code) ?? 3;
+      const rawApparent = asFiniteNumber(data.current?.apparent_temperature);
+      const apparentTempC = rawApparent !== null ? (Math.round(rawApparent) || 0) : null;
+      const rawHumidity = asFiniteNumber(data.current?.relative_humidity_2m);
+      const humidityPct = rawHumidity !== null ? Math.round(Math.max(0, Math.min(100, rawHumidity))) : null;
+      const rawPressure = asFiniteNumber(data.current?.pressure_msl);
+      const pressureHpa = rawPressure !== null ? Math.round(rawPressure) : null;
+      const rawWind = asFiniteNumber(data.current?.wind_speed_10m);
+      const windSpeedMs = rawWind !== null ? Math.round(rawWind * 10) / 10 : null;
+
+      const daily: ForecastDay[] = [];
+      const times = Array.isArray(data.daily?.time) ? data.daily.time : [];
+      for (let i = 0; i < Math.min(3, times.length); i++) {
+        const dateIso = typeof times[i] === "string" ? (times[i] as string) : "";
+        const minT = asFiniteNumber(data.daily?.temperature_2m_min?.[i]);
+        const maxT = asFiniteNumber(data.daily?.temperature_2m_max?.[i]);
+        if (!dateIso || minT === null || maxT === null) continue;
+        const wCode = asFiniteNumber(data.daily?.weather_code?.[i]) ?? 3;
+        const pProb = asFiniteNumber(data.daily?.precipitation_probability_max?.[i]);
+        daily.push({
+          dateIso,
+          minTempC: Math.round(minT) || 0,
+          maxTempC: Math.round(maxT) || 0,
+          weatherCode: wCode,
+          precipProbPct: pProb !== null ? Math.round(Math.max(0, Math.min(100, pProb))) : null,
+        });
+      }
+
       return {
         tempC: rounded === 0 ? 0 : rounded,
+        apparentTempC,
+        humidityPct,
+        pressureHpa,
+        windSpeedMs,
+        sunriseHHMM: parseOpenMeteoHHMM(data.daily?.sunrise?.[0]),
+        sunsetHHMM: parseOpenMeteoHHMM(data.daily?.sunset?.[0]),
+        daily,
         description: mapWmoCode(code),
       };
     },
     (reason) => ({ tempC: null, description: "немає даних", staleReason: reason }),
+  );
+}
+
+export async function fetchAirQuality(): Promise<AirQualityStatus> {
+  return withSwrCache<AirQualityStatus>(
+    "air-quality",
+    15 * 60_000,
+    async () => {
+      const lat = process.env.WEATHER_LAT || "48.9226";
+      const lon = process.env.WEATHER_LON || "24.7111";
+      const url =
+        `https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${encodeURIComponent(lat)}&longitude=${encodeURIComponent(lon)}` +
+        `&current=european_aqi,pm2_5,pm10&timezone=Europe%2FKyiv`;
+      const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
+      assertOkOrRateLimit(res, "air-quality");
+      const data = (await res.json()) as {
+        current?: {
+          european_aqi?: unknown;
+          pm2_5?: unknown;
+          pm10?: unknown;
+        };
+      };
+      const rawAqi = asFiniteNumber(data.current?.european_aqi);
+      const rawPm25 = asFiniteNumber(data.current?.pm2_5);
+      const rawPm10 = asFiniteNumber(data.current?.pm10);
+      if (rawAqi === null && rawPm25 === null && rawPm10 === null) {
+        throw new Error("немає даних AQI");
+      }
+      return {
+        europeanAqi: rawAqi !== null ? Math.round(Math.max(0, rawAqi)) : null,
+        pm25: rawPm25 !== null ? Math.round(Math.max(0, rawPm25) * 10) / 10 : null,
+        pm10: rawPm10 !== null ? Math.round(Math.max(0, rawPm10) * 10) / 10 : null,
+      };
+    },
+    (reason) => ({ europeanAqi: null, pm25: null, pm10: null, staleReason: reason }),
   );
 }
 
@@ -420,10 +541,67 @@ export function parseOeIfIntervals(
   return halfHours;
 }
 
+export function computePowerHours(halfHours: SlotState[]): {
+  onHours: number;
+  offHours: number;
+  maybeHours: number;
+} {
+  let onSlots = 0;
+  let offSlots = 0;
+  let maybeSlots = 0;
+  for (let i = 0; i < 48; i++) {
+    const st = halfHours[i] ?? "on";
+    if (st === "off") offSlots += 1;
+    else if (st === "maybe") maybeSlots += 1;
+    else onSlots += 1;
+  }
+  return {
+    onHours: onSlots / 2,
+    offHours: offSlots / 2,
+    maybeHours: maybeSlots / 2,
+  };
+}
+
+function formatHoursUk(hours: number): string {
+  return Number.isInteger(hours) ? String(hours) : hours.toFixed(1).replace(".", ",");
+}
+
+export function formatOutageHoursSummary(halfHours: SlotState[]): string {
+  const { onHours, offHours, maybeHours } = computePowerHours(halfHours);
+  if (offHours === 0 && maybeHours === 0) {
+    return "24 год зі світлом";
+  }
+  if (offHours > 0 && maybeHours > 0) {
+    return `світло ${formatHoursUk(onHours)} год · без ${formatHoursUk(offHours)} · можл. ${formatHoursUk(maybeHours)}`;
+  }
+  if (offHours > 0) {
+    return `світло ${formatHoursUk(onHours)} год · без ${formatHoursUk(offHours)} год`;
+  }
+  return `світло ${formatHoursUk(onHours)} год · можл. ${formatHoursUk(maybeHours)} год`;
+}
+
+function parseYasnoSlots(slots: Array<{ start: number; end: number; type: string }>): SlotState[] {
+  const halfHours: SlotState[] = Array(48).fill("on");
+  for (const slot of slots) {
+    if (!Number.isFinite(slot.start) || !Number.isFinite(slot.end)) continue;
+    const sIdx = Math.floor(slot.start / 30);
+    const eIdx = Math.ceil(slot.end / 30);
+    const st: SlotState =
+      slot.type === "DEFINITE_OUTAGE"
+        ? "off"
+        : slot.type === "POSSIBLE_OUTAGE"
+          ? "maybe"
+          : "on";
+    for (let i = Math.max(0, sIdx); i < Math.min(48, eIdx); i++) halfHours[i] = st;
+  }
+  return halfHours;
+}
+
 export async function fetchOutages(now: Date): Promise<OutageSchedule> {
   const queue = process.env.OUTAGE_QUEUE || "2.2";
   const provider = (process.env.OUTAGE_PROVIDER || "prykarpattia").toLowerCase();
   const todayKey = getKyivDateKey(now);
+  const tomorrowInfo = getKyivDateOffset(now, 1);
 
   if (provider === "manual") {
     if (!manualOutageOverride) {
@@ -485,10 +663,24 @@ export async function fetchOutages(now: Date): Promise<OutageSchedule> {
           const queueIntervals = dayRecord?.queues?.[queue];
           if (Array.isArray(queueIntervals)) {
             const halfHours = parseOeIfIntervals(queueIntervals);
+            const tomorrowRecord = Array.isArray(payload)
+              ? payload.find((d) => d.eventDate === tomorrowInfo.ddmmyyyy)
+              : undefined;
+            const tomorrowIntervals = tomorrowRecord?.queues?.[queue];
+            let tomorrow: OutageTomorrow | null = null;
+            if (Array.isArray(tomorrowIntervals)) {
+              const tomorrowHalfHours = parseOeIfIntervals(tomorrowIntervals);
+              tomorrow = {
+                dateLabel: tomorrowInfo.ddmm,
+                halfHours: tomorrowHalfHours,
+                statusText: formatOutageHoursSummary(tomorrowHalfHours),
+              };
+            }
             return {
               queue,
               halfHours,
               statusText: computeOutageSummary(halfHours, now),
+              tomorrow,
               loadFailed: false,
             };
           }
@@ -515,6 +707,7 @@ export async function fetchOutages(now: Date): Promise<OutageSchedule> {
             current?: { queue?: number; subQueue?: number };
             graphs?: {
               today?: { hoursList?: Array<{ from: string; to: string; status: number }> };
+              tomorrow?: { hoursList?: Array<{ from: string; to: string; status: number }> };
             };
           };
           const hoursList = data.graphs?.today?.hoursList;
@@ -526,10 +719,21 @@ export async function fetchOutages(now: Date): Promise<OutageSchedule> {
               ? `${data.current.queue}.${data.current.subQueue}`
               : queue;
           const halfHours = parseOeIfIntervals(hoursList);
+          const tomorrowList = data.graphs?.tomorrow?.hoursList;
+          let tomorrow: OutageTomorrow | null = null;
+          if (Array.isArray(tomorrowList) && tomorrowList.length > 0) {
+            const tomorrowHalfHours = parseOeIfIntervals(tomorrowList);
+            tomorrow = {
+              dateLabel: tomorrowInfo.ddmm,
+              halfHours: tomorrowHalfHours,
+              statusText: formatOutageHoursSummary(tomorrowHalfHours),
+            };
+          }
           return {
             queue: detectedQueue,
             halfHours,
             statusText: computeOutageSummary(halfHours, now),
+            tomorrow,
             loadFailed: false,
           };
         }
@@ -547,6 +751,10 @@ export async function fetchOutages(now: Date): Promise<OutageSchedule> {
           string,
           {
             today?: {
+              status?: string;
+              slots?: Array<{ start: number; end: number; type: string }>;
+            };
+            tomorrow?: {
               status?: string;
               slots?: Array<{ start: number; end: number; type: string }>;
             };
@@ -577,23 +785,28 @@ export async function fetchOutages(now: Date): Promise<OutageSchedule> {
           throw new Error(`чергу ${queue}: немає слотів`);
         }
 
-        const halfHours: SlotState[] = Array(48).fill("on");
-        for (const slot of today.slots) {
-          if (!Number.isFinite(slot.start) || !Number.isFinite(slot.end)) continue;
-          const sIdx = Math.floor(slot.start / 30);
-          const eIdx = Math.ceil(slot.end / 30);
-          const st: SlotState =
-            slot.type === "DEFINITE_OUTAGE"
-              ? "off"
-              : slot.type === "POSSIBLE_OUTAGE"
-                ? "maybe"
-                : "on";
-          for (let i = Math.max(0, sIdx); i < Math.min(48, eIdx); i++) halfHours[i] = st;
+        const halfHours = parseYasnoSlots(today.slots);
+        const tomorrowRaw = json[queue]?.tomorrow;
+        let tomorrow: OutageTomorrow | null = null;
+        if (
+          tomorrowRaw &&
+          tomorrowRaw.status !== "WaitingForSchedule" &&
+          tomorrowRaw.status !== "EmergencyShutdowns" &&
+          Array.isArray(tomorrowRaw.slots)
+        ) {
+          const tomorrowHalfHours = parseYasnoSlots(tomorrowRaw.slots);
+          tomorrow = {
+            dateLabel: tomorrowInfo.ddmm,
+            halfHours: tomorrowHalfHours,
+            statusText: formatOutageHoursSummary(tomorrowHalfHours),
+          };
         }
+
         return {
           queue,
           halfHours,
           statusText: computeOutageSummary(halfHours, now),
+          tomorrow,
           loadFailed: false,
         };
       }

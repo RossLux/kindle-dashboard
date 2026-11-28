@@ -1,5 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import {
+  fetchAirQuality,
   fetchAlertStatus,
   fetchClaudeQuota,
   fetchOutages,
@@ -10,7 +11,14 @@ import {
   updatePushedQuotas,
 } from "./collectors";
 import { buildDashboardSvg, renderKindlePng } from "./renderer";
-import type { DashboardData, OutageSchedule, ProviderQuota, QuotaWindow, SlotState } from "./types";
+import type {
+  DashboardBottomMode,
+  DashboardData,
+  OutageSchedule,
+  ProviderQuota,
+  QuotaWindow,
+  SlotState,
+} from "./types";
 
 const MAX_JSON_BODY_BYTES = 32 * 1024;
 const VALID_SLOTS = new Set<SlotState>(["on", "off", "maybe"]);
@@ -192,14 +200,42 @@ const NO_CACHE_HEADERS = {
   Expires: "0",
 };
 
+function resolveBottomMode(): DashboardBottomMode {
+  const raw = (process.env.DASHBOARD_BOTTOM_MODE || "environment").trim().toLowerCase();
+  return raw === "quotas" ? "quotas" : "environment";
+}
+
 async function assembleData(batteryPct: number | null, charging: boolean): Promise<DashboardData> {
   const now = new Date();
-  const [weather, alert, outages, leftQuota, rightQuota] = await Promise.all([
+  const bottomMode = resolveBottomMode();
+
+  if (bottomMode === "quotas") {
+    const [weather, alert, outages, leftQuota, rightQuota] = await Promise.all([
+      fetchWeather(),
+      fetchAlertStatus(),
+      fetchOutages(now),
+      fetchClaudeQuota(),
+      fetchRightQuota(),
+    ]);
+    return {
+      now,
+      batteryPct,
+      charging,
+      holidaysText: getHolidaysForDate(now),
+      weather,
+      alert,
+      outages,
+      bottomMode,
+      leftQuota,
+      rightQuota,
+    };
+  }
+
+  const [weather, airQuality, alert, outages] = await Promise.all([
     fetchWeather(),
+    fetchAirQuality(),
     fetchAlertStatus(),
     fetchOutages(now),
-    fetchClaudeQuota(),
-    fetchRightQuota(),
   ]);
 
   return {
@@ -208,10 +244,10 @@ async function assembleData(batteryPct: number | null, charging: boolean): Promi
     charging,
     holidaysText: getHolidaysForDate(now),
     weather,
+    airQuality,
     alert,
     outages,
-    leftQuota,
-    rightQuota,
+    bottomMode,
   };
 }
 
