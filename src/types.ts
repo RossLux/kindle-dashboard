@@ -8,8 +8,8 @@ export interface QuotaWindow {
 }
 
 export interface ProviderQuota {
-  title: string;          // "Claude" | "Codex"
-  icon: "claude" | "codex";
+  title: string;          // "Claude" | "Gemini" | "Codex"
+  icon: "claude" | "codex" | "gemini";
   windows: QuotaWindow[];
   fetchedAtMs?: number;   // реальний час збору (для чесного staleness при push)
   staleReason?: string;

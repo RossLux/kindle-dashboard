@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import sharp from "sharp";
 import {
   computeOutageSummary,
+  parseAntigravityUsage,
   parseOeIfIntervals,
   parseRetryAfterSec,
   resetCollectorsStateForTests,
@@ -328,5 +329,95 @@ describe("Server: Read/Write auth separation, schema validation & Path A HTML", 
     expect(html).toContain("w=600&h=800");
     expect(html).not.toContain("NaN");
     expect(html).not.toContain("=>");
+  });
+
+  test("accepts icon: 'gemini' on POST /api/push-quotas", async () => {
+    const res = await handleRequest(
+      new Request("http://localhost/api/push-quotas", {
+        method: "POST",
+        headers: { Authorization: "Bearer write-secret-456", "Content-Type": "application/json" },
+        body: JSON.stringify({
+          right: {
+            title: "Gemini",
+            icon: "gemini",
+            windows: [
+              { label: "5 год", usedPct: 19, resetsAtIso: "2026-11-28T23:00:00Z", windowMinutes: 300 },
+              { label: "тиждень", usedPct: 20, resetsAtIso: "2026-12-03T23:00:00Z", windowMinutes: 10080 },
+            ],
+          },
+        }),
+      }),
+    );
+    expect(res.status).toBe(200);
+  });
+});
+
+describe("Gemini (Antigravity /usage): JSON & TSV parser + sparkle icon", () => {
+  test("parses agy -p /usage --output-format json (including proto3 omitted 0) and skips Argon/3p", () => {
+    const jsonPayload = JSON.stringify({
+      command: {
+        data: {
+          groups: [
+            {
+              displayName: "Claude and GPT models",
+              buckets: [
+                { bucketId: "3p-5h", remainingFraction: 0.5, resetTime: "2026-11-28T23:00:00Z" },
+              ],
+            },
+            {
+              displayName: "Gemini 4 Argon",
+              buckets: [
+                { bucketId: "gemini-argon-wtu-weekly", remainingFraction: 0, resetTime: "2026-12-05T10:00:00Z" },
+              ],
+            },
+            {
+              displayName: "Gemini Models",
+              buckets: [
+                { bucketId: "gemini-5h", remainingFraction: 0.81, resetTime: "2026-11-28T23:00:00Z" },
+                { bucketId: "gemini-weekly", resetTime: "2026-12-03T10:00:00Z" }, // proto3 omitted 0 => 100% used
+              ],
+            },
+          ],
+        },
+      },
+    });
+    const windows = parseAntigravityUsage(jsonPayload);
+    expect(windows).toHaveLength(2);
+    expect(windows[0]).toEqual({
+      label: "5 год",
+      usedPct: 19,
+      resetsAtIso: "2026-11-28T23:00:00Z",
+      windowMinutes: 300,
+    });
+    expect(windows[1]).toEqual({
+      label: "тиждень",
+      usedPct: 100,
+      resetsAtIso: "2026-12-03T10:00:00Z",
+      windowMinutes: 10080,
+    });
+  });
+
+  test("parses agy -p /usage TSV output and renders Gemini 4-pointed sparkle icon", () => {
+    const tsv = [
+      "Gemini Models\tWeekly Limit Remaining\t80%\t2026-12-03T23:28:29Z",
+      "Gemini Models\tFive Hour Limit Remaining\t81%\t2026-11-28T23:18:33Z",
+      "Claude and GPT models\tWeekly Limit Remaining\t100%\t2026-12-05T05:16:42Z",
+      "Gemini 4 Argon\tGemini 4 Argon Weekly Limit\t50%\t2026-12-05T05:16:42Z",
+    ].join("\n");
+
+    const windows = parseAntigravityUsage(tsv);
+    expect(windows).toHaveLength(2);
+    expect(windows[0].label).toBe("5 год");
+    expect(windows[0].usedPct).toBe(19);
+    expect(windows[1].label).toBe("тиждень");
+    expect(windows[1].usedPct).toBe(20);
+
+    const svg = buildDashboardSvg(
+      makeSampleData({
+        rightQuota: { title: "Gemini", icon: "gemini", windows },
+      }),
+    );
+    expect(svg).toContain("Gemini");
+    expect(svg).toContain("M 0,-12 C 1,-4 4,-1 12,0");
   });
 });

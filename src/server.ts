@@ -2,8 +2,8 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import {
   fetchAlertStatus,
   fetchClaudeQuota,
-  fetchCodexQuota,
   fetchOutages,
+  fetchRightQuota,
   fetchWeather,
   getHolidaysForDate,
   setManualOutageOverride,
@@ -128,7 +128,7 @@ function validateProviderQuota(raw: unknown): ProviderQuota | null {
   if (!raw || typeof raw !== "object") return null;
   const obj = raw as Record<string, unknown>;
   if (typeof obj.title !== "string" || !obj.title.trim() || obj.title.length > 32) return null;
-  if (obj.icon !== "claude" && obj.icon !== "codex") return null;
+  if (obj.icon !== "claude" && obj.icon !== "codex" && obj.icon !== "gemini") return null;
   if (!Array.isArray(obj.windows) || obj.windows.length > 4) return null;
 
   const windows: QuotaWindow[] = [];
@@ -199,7 +199,7 @@ async function assembleData(batteryPct: number | null, charging: boolean): Promi
     fetchAlertStatus(),
     fetchOutages(now),
     fetchClaudeQuota(),
-    fetchCodexQuota(),
+    fetchRightQuota(),
   ]);
 
   return {

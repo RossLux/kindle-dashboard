@@ -24,7 +24,9 @@ function truncateText(str: string, maxChars: number): string {
 
 function compactStaleBadge(staleReason?: string): string {
   if (!staleReason) return "";
-  const m = staleReason.match(/(кеш \d{2}:\d{2}|пуш \d+ хв тому|ручний кеш \d{2}:\d{2}|ручний за \d{4}-\d{2}-\d{2})/);
+  const m = staleReason.match(
+    /(кеш \d{2}:\d{2}|знімок \d{2}:\d{2}|пуш \d+ хв тому|ручний кеш \d{2}:\d{2}|ручний за \d{4}-\d{2}-\d{2})/,
+  );
   if (m) return m[1];
   return truncateText(staleReason, 22);
 }
@@ -150,10 +152,14 @@ function renderQuotaCard(
            <line x1="-9.2" y1="-3.8" x2="9.2" y2="3.8" stroke="#181818" stroke-width="2" stroke-linecap="round"/>
            <line x1="-3.8" y1="9.2" x2="3.8" y2="-9.2" stroke="#181818" stroke-width="2" stroke-linecap="round"/>
          </g>`
-      : `<g transform="translate(${x + 15}, ${y + 18})">
-           <rect x="0" y="0" width="24" height="24" rx="6" fill="#181818"/>
-           <text x="4" y="16" font-family="${FONT_STACK}" font-size="11" font-weight="700" fill="#FFFFFF">&gt;_</text>
-         </g>`;
+      : quota.icon === "gemini"
+        ? `<g transform="translate(${x + 27}, ${y + 30})">
+             <path d="M 0,-12 C 1,-4 4,-1 12,0 C 4,1 1,4 0,12 C -1,4 -4,1 -12,0 C -4,-1 -1,-4 0,-12 Z" fill="#181818"/>
+           </g>`
+        : `<g transform="translate(${x + 15}, ${y + 18})">
+             <rect x="0" y="0" width="24" height="24" rx="6" fill="#181818"/>
+             <text x="4" y="16" font-family="${FONT_STACK}" font-size="11" font-weight="700" fill="#FFFFFF">&gt;_</text>
+           </g>`;
 
   let content = `
     <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="16" fill="#C6C6C6"/>

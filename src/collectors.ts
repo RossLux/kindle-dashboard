@@ -1,4 +1,4 @@
-import { readFile, rename, writeFile } from "node:fs/promises";
+import { readFile, rename, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type {
@@ -845,6 +845,209 @@ export async function fetchCodexQuota(): Promise<ProviderQuota> {
     },
     (reason) => ({ title: "Codex", icon: "codex", windows: [], staleReason: reason }),
   );
+}
+
+interface AntigravityBucket {
+  bucketId?: string;
+  bucket_id?: string;
+  displayName?: string;
+  display_name?: string;
+  window?: string;
+  disabled?: boolean;
+  remainingFraction?: number;
+  remaining_fraction?: number;
+  remaining?: { remainingFraction?: number; remaining_fraction?: number };
+  resetTime?: string | number;
+  reset_time?: string | number;
+}
+
+interface AntigravityGroup {
+  displayName?: string;
+  display_name?: string;
+  buckets?: AntigravityBucket[];
+}
+
+function normalizeResetIso(raw: unknown): string {
+  if (typeof raw === "string" && raw.trim()) {
+    return Number.isFinite(Date.parse(raw.trim())) ? raw.trim() : "";
+  }
+  if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) {
+    const ms = raw > 1e12 ? raw : raw * 1000;
+    return new Date(ms).toISOString();
+  }
+  return "";
+}
+
+/**
+ * Розбирає вивід `agy -p /usage --output-format json` або TSV-вивід `agy -p "/usage"`
+ * і повертає 5-годинне + тижневе вікна Gemini Models (інвертуючи remaining -> usedPct).
+ */
+export function parseAntigravityUsage(rawText: string): QuotaWindow[] {
+  const trimmed = rawText.trim();
+  if (!trimmed) return [];
+
+  let win5h: QuotaWindow | undefined;
+  let winWeekly: QuotaWindow | undefined;
+
+  // 1. Спроба JSON (`agy -p /usage --output-format json`)
+  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+    try {
+      const parsed = JSON.parse(trimmed) as {
+        groups?: AntigravityGroup[];
+        data?: { groups?: AntigravityGroup[] };
+        command?: { data?: { groups?: AntigravityGroup[] } };
+        windows?: QuotaWindow[];
+      };
+
+      // Якщо файл уже містить нормалізований ProviderQuota ({ windows: [...] })
+      if (Array.isArray(parsed.windows) && parsed.windows.length > 0) {
+        return parsed.windows.slice(0, 2);
+      }
+
+      const groups =
+        parsed.groups ?? parsed.data?.groups ?? parsed.command?.data?.groups ?? [];
+
+      for (const group of groups) {
+        const gName = (group.displayName || group.display_name || "").toLowerCase();
+        const isArgonGroup = gName.includes("argon");
+        const isThirdParty = gName.includes("claude") || gName.includes("gpt");
+        if (isThirdParty) continue;
+
+        for (const bucket of group.buckets ?? []) {
+          if (bucket.disabled) continue;
+          const bId = (bucket.bucketId || bucket.bucket_id || "").toLowerCase();
+          const bName = (bucket.displayName || bucket.display_name || "").toLowerCase();
+          const bWin = (bucket.window || "").toLowerCase();
+
+          // Ігноруємо 3p та окремий Argon, якщо є основна група Gemini Models
+          if (bId.startsWith("3p-") || bId.includes("argon") || isArgonGroup) continue;
+          const isGemini = bId.startsWith("gemini-") || gName.includes("gemini");
+          if (!isGemini) continue;
+
+          const is5h =
+            bId === "gemini-5h" ||
+            bWin === "5h" ||
+            bName.includes("five hour") ||
+            bName.includes("5 hour") ||
+            bName.includes("5-hour");
+          const isWeekly =
+            bId === "gemini-weekly" || bWin === "weekly" || bName.includes("week");
+          if (!is5h && !isWeekly) continue;
+
+          const resetIso = normalizeResetIso(bucket.resetTime ?? bucket.reset_time);
+          const rawRem =
+            bucket.remainingFraction ??
+            bucket.remaining_fraction ??
+            bucket.remaining?.remainingFraction ??
+            bucket.remaining?.remaining_fraction;
+
+          // proto3 JSON опускає 0 (вичерпана квота), коли resetTime присутній і !disabled
+          const rem =
+            typeof rawRem === "number" && Number.isFinite(rawRem)
+              ? Math.max(0, Math.min(1, rawRem))
+              : resetIso
+                ? 0
+                : null;
+          if (rem === null) continue;
+
+          const usedPct = Math.round((1 - rem) * 100);
+          if (is5h && !win5h) {
+            win5h = { label: "5 год", usedPct, resetsAtIso: resetIso, windowMinutes: 300 };
+          } else if (isWeekly && !winWeekly) {
+            winWeekly = { label: "тиждень", usedPct, resetsAtIso: resetIso, windowMinutes: 10080 };
+          }
+        }
+      }
+    } catch {
+      // Перейдемо до TSV-парсера нижче
+    }
+  }
+
+  // 2. Fallback: TSV-вивід (`agy -p "/usage"`)
+  if (!win5h && !winWeekly) {
+    for (const rawLine of trimmed.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      const cols = line.split("\t").map((c) => c.trim());
+      if (cols.length < 3) continue;
+      const [groupRaw, labelRaw, pctRaw, resetRaw] = cols;
+      const g = groupRaw.toLowerCase();
+      const l = labelRaw.toLowerCase();
+      if (!g.includes("gemini") || g.includes("argon")) continue;
+
+      const pctMatch = /(-?\d+(?:\.\d+)?)\s*%/.exec(pctRaw || "");
+      if (!pctMatch) continue;
+      const remPct = Math.max(0, Math.min(100, Number(pctMatch[1])));
+      const usedPct = Math.round(100 - remPct);
+      const resetIso = normalizeResetIso(resetRaw);
+
+      const is5h = l.includes("five hour") || l.includes("5 hour") || l.includes("5-hour");
+      const isWeekly = l.includes("week");
+      if (is5h && !win5h) {
+        win5h = { label: "5 год", usedPct, resetsAtIso: resetIso, windowMinutes: 300 };
+      } else if (isWeekly && !winWeekly) {
+        winWeekly = { label: "тиждень", usedPct, resetsAtIso: resetIso, windowMinutes: 10080 };
+      }
+    }
+  }
+
+  const result: QuotaWindow[] = [];
+  if (win5h) result.push(win5h);
+  if (winWeekly) result.push(winWeekly);
+  return result;
+}
+
+export async function fetchGeminiQuota(): Promise<ProviderQuota> {
+  if (pushedQuotas.right) {
+    const ageMin = Math.max(0, Math.round((Date.now() - pushedQuotas.right.atMs) / 60_000));
+    const snapshotTag =
+      ageMin > 30 ? `знімок ${formatKyivHHMM(pushedQuotas.right.atMs)}` : pushedQuotas.right.quota.staleReason;
+    return {
+      ...pushedQuotas.right.quota,
+      staleReason: snapshotTag,
+    };
+  }
+
+  // Читаємо локальний файл-знімок (оновлюється користувачем вручну через `agy -p /usage` — без автополлінгу)
+  const filePath =
+    process.env.GEMINI_USAGE_FILE?.trim() ||
+    join(homedir(), ".cache", "kindle-dash", "gemini-usage.json");
+
+  try {
+    const [raw, st] = await Promise.all([readFile(filePath, "utf8"), stat(filePath)]);
+    const windows = parseAntigravityUsage(raw);
+    if (windows.length === 0) {
+      return {
+        title: "Gemini",
+        icon: "gemini",
+        windows: [],
+        staleReason: "невалідний знімок /usage",
+      };
+    }
+    const ageMin = Math.max(0, Math.round((Date.now() - st.mtimeMs) / 60_000));
+    return {
+      title: "Gemini",
+      icon: "gemini",
+      windows,
+      fetchedAtMs: st.mtimeMs,
+      staleReason: ageMin > 30 ? `знімок ${formatKyivHHMM(st.mtimeMs)}` : undefined,
+    };
+  } catch {
+    return {
+      title: "Gemini",
+      icon: "gemini",
+      windows: [],
+      staleReason: "оновіть: agy -p /usage",
+    };
+  }
+}
+
+export async function fetchRightQuota(): Promise<ProviderQuota> {
+  const provider = (process.env.RIGHT_QUOTA_PROVIDER || "gemini").trim().toLowerCase();
+  if (provider === "codex") {
+    return fetchCodexQuota();
+  }
+  return fetchGeminiQuota();
 }
 
 export function resetCollectorsStateForTests(): void {
