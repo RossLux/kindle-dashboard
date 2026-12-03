@@ -15,6 +15,7 @@ USB_FULL_FLASH_EVERY=15
 EXT_DIR="/mnt/us/extensions/kindledash"
 PID_FILE="/tmp/kindledash.pid"
 LOG_FILE="/tmp/kindledash.log"
+PERSIST_LOG="${EXT_DIR}/dash.log"
 TMP_PNG="/tmp/dash.png"
 CA_CERT="${EXT_DIR}/cacert.pem"
 
@@ -24,12 +25,25 @@ CA_CERT="${EXT_DIR}/cacert.pem"
 # Прибираємо хвостовий слеш, щоб не отримувати //dashboard.png (404)
 DASH_BASE_URL="${DASH_BASE_URL%/}"
 
-log_msg() {
-  # Обмежуємо розмір логу в RAM (/tmp), щоб не переповнити tmpfs
-  if [ -f "$LOG_FILE" ] && [ "$(wc -c < "$LOG_FILE" 2>/dev/null || echo 0)" -gt 65536 ]; then
-    tail -n 100 "$LOG_FILE" > "${LOG_FILE}.tmp" 2>/dev/null && mv "${LOG_FILE}.tmp" "$LOG_FILE"
+append_bounded_log() {
+  TARGET_LOG="$1"
+  MAX_BYTES="$2"
+  KEEP_LINES="$3"
+  shift 3
+  if [ -f "$TARGET_LOG" ] && [ "$(wc -c < "$TARGET_LOG" 2>/dev/null || echo 0)" -gt "$MAX_BYTES" ]; then
+    tail -n "$KEEP_LINES" "$TARGET_LOG" > "${TARGET_LOG}.tmp" 2>/dev/null && mv "${TARGET_LOG}.tmp" "$TARGET_LOG"
   fi
-  printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo '-')" "$*" >> "$LOG_FILE" 2>/dev/null
+  printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo '-')" "$*" >> "$TARGET_LOG" 2>/dev/null
+}
+
+log_msg() {
+  # Детальний лог у RAM (/tmp) + важливі події у флеш-лог (макс 16 КБ, без зносу флешу)
+  append_bounded_log "$LOG_FILE" 65536 100 "$*"
+  case "$*" in
+    Starting*|Stopped*|ERROR:*|WARN:*|INFO:*)
+      append_bounded_log "$PERSIST_LOG" 16384 60 "$*"
+      ;;
+  esac
 }
 
 FBINK_BIN=""
@@ -115,12 +129,19 @@ start_service() {
   fi
 }
 
+keep_awake_usb() {
+  if command -v lipc-set-prop >/dev/null 2>&1; then
+    lipc-set-prop com.lab126.powerd preventScreenSaver 1 >/dev/null 2>&1
+    lipc-set-prop com.lab126.powerd flIntensity 0 >/dev/null 2>&1
+  fi
+}
+
 prepare_screen() {
   POWER_MODE="$1"
   command -v lipc-set-prop >/dev/null 2>&1 && lipc-set-prop com.lab126.powerd flIntensity 0 >/dev/null 2>&1
 
   if [ "$POWER_MODE" = "usb" ]; then
-    command -v lipc-set-prop >/dev/null 2>&1 && lipc-set-prop com.lab126.powerd preventScreenSaver 1 >/dev/null 2>&1
+    keep_awake_usb
   else
     command -v lipc-set-prop >/dev/null 2>&1 && lipc-set-prop com.lab126.powerd preventScreenSaver 0 >/dev/null 2>&1
   fi
@@ -154,11 +175,22 @@ has_default_route() {
   return 1
 }
 
+is_wifi_ready() {
+  has_default_route || return 1
+  if command -v lipc-get-prop >/dev/null 2>&1; then
+    STATE=$(lipc-get-prop com.lab126.wifid cmState 2>/dev/null)
+    if [ -n "$STATE" ]; then
+      echo "$STATE" | grep -q "CONNECTED" || return 1
+    fi
+  fi
+  return 0
+}
+
 wait_for_wifi() {
   command -v lipc-set-prop >/dev/null 2>&1 && lipc-set-prop com.lab126.cmd wirelessEnable 1 >/dev/null 2>&1
   TRIES=0
   while [ "$TRIES" -lt 25 ]; do
-    if has_default_route; then
+    if is_wifi_ready; then
       return 0
     fi
     sleep 1
@@ -169,6 +201,14 @@ wait_for_wifi() {
 
 disable_wifi() {
   command -v lipc-set-prop >/dev/null 2>&1 && lipc-set-prop com.lab126.cmd wirelessEnable 0 >/dev/null 2>&1
+}
+
+reset_wifi() {
+  log_msg "WARN: cycling Wi-Fi to recover from stale network/DHCP state"
+  disable_wifi
+  sleep 4
+  command -v lipc-set-prop >/dev/null 2>&1 && lipc-set-prop com.lab126.cmd wirelessEnable 1 >/dev/null 2>&1
+  sleep 2
 }
 
 draw_png() {
@@ -208,20 +248,28 @@ pick_rtc_devices() {
 }
 
 arm_wakealarm() {
-  WAKE_FILE="$1"
+  DEV="$1"
   SLEEP_S="$2"
+  WAKE_FILE="/sys/class/rtc/${DEV}/wakealarm"
+  EPOCH_FILE="/sys/class/rtc/${DEV}/since_epoch"
   [ -w "$WAKE_FILE" ] || return 1
 
   echo 0 > "$WAKE_FILE" 2>/dev/null
-  NOW_EPOCH=$(date +%s 2>/dev/null)
-  if [ -n "$NOW_EPOCH" ] && [ "$NOW_EPOCH" -gt 1000000000 ] 2>/dev/null; then
-    TARGET=$((NOW_EPOCH + SLEEP_S))
-    echo "$TARGET" > "$WAKE_FILE" 2>/dev/null
-  else
-    echo "+${SLEEP_S}" > "$WAKE_FILE" 2>/dev/null
+  # Читаємо час саме з апаратного RTC (since_epoch), щоб розсинхрон з date +%s не завів будильник у минуле!
+  RTC_NOW=$(cat "$EPOCH_FILE" 2>/dev/null | tr -dc '0-9')
+  if [ -z "$RTC_NOW" ] || ! [ "$RTC_NOW" -gt 1000000000 ] 2>/dev/null; then
+    RTC_NOW=$(date +%s 2>/dev/null | tr -dc '0-9')
   fi
 
-  # КРИТИЧНО: перевіряємо, що будильник реально записався, перед переходом у suspend
+  if [ -n "$RTC_NOW" ] && [ "$RTC_NOW" -gt 1000000000 ] 2>/dev/null; then
+    TARGET=$((RTC_NOW + SLEEP_S))
+    echo "$TARGET" > "$WAKE_FILE" 2>/dev/null
+    ARMED=$(cat "$WAKE_FILE" 2>/dev/null | tr -dc '0-9')
+    [ -n "$ARMED" ] && [ "$ARMED" -gt "$RTC_NOW" ] 2>/dev/null
+    return $?
+  fi
+
+  echo "+${SLEEP_S}" > "$WAKE_FILE" 2>/dev/null
   ARMED=$(cat "$WAKE_FILE" 2>/dev/null | tr -dc '0-9')
   [ -n "$ARMED" ] && [ "$ARMED" -gt 0 ] 2>/dev/null
 }
@@ -277,8 +325,7 @@ suspend_rtc() {
 
   if [ "$SUSPENDED" -eq 0 ]; then
     for dev in $(pick_rtc_devices); do
-      WAKE="/sys/class/rtc/${dev}/wakealarm"
-      if arm_wakealarm "$WAKE" "$SLEEP_S"; then
+      if arm_wakealarm "$dev" "$SLEEP_S"; then
         if echo mem > /sys/power/state 2>/dev/null; then
           SUSPENDED=1
           break
@@ -306,12 +353,12 @@ fetch_dashboard_png() {
   fi
 
   if [ -f "$CA_CERT" ]; then
-    "$CURL_BIN" -sS --fail --max-time 20 \
+    "$CURL_BIN" -sS --fail --connect-timeout 8 --max-time 20 \
       --cacert "$CA_CERT" \
       -H "Authorization: Bearer ${DASH_KEY}" \
       "$URL" -o "$OUT"
   else
-    "$CURL_BIN" -sS --fail --max-time 20 \
+    "$CURL_BIN" -sS --fail --connect-timeout 8 --max-time 20 \
       -H "Authorization: Bearer ${DASH_KEY}" \
       "$URL" -o "$OUT"
   fi
@@ -321,19 +368,26 @@ run_loop() {
   CURRENT_POWER_MODE="$1"
   trap '' HUP
   echo $$ > "$PID_FILE"
-  log_msg "Starting kindledash daemon (mode=${CURRENT_POWER_MODE}, pid=$$, fbink=${FBINK_BIN:-none}, curl=${CURL_BIN:-none})"
+  log_msg "Starting kindledash daemon (mode=${CURRENT_POWER_MODE}, pid=$$, url=${DASH_BASE_URL}, fbink=${FBINK_BIN:-none}, curl=${CURL_BIN:-none})"
 
   prepare_screen "$CURRENT_POWER_MODE"
   sleep 2
   STEP=0
+  CONSECUTIVE_FAILS=0
 
   if [ "$CURRENT_POWER_MODE" = "rtc" ]; then
     FLASH_EVERY="$RTC_FULL_FLASH_EVERY"
+    HEARTBEAT_EVERY=12
   else
     FLASH_EVERY="$USB_FULL_FLASH_EVERY"
+    HEARTBEAT_EVERY=60
   fi
 
   while true; do
+    if [ "$CURRENT_POWER_MODE" = "usb" ]; then
+      keep_awake_usb
+    fi
+
     if wait_for_wifi; then
       BAT=$(get_battery)
       CHG=$(get_charging)
@@ -346,13 +400,27 @@ run_loop() {
         else
           draw_png "partial"
         fi
+        if [ "$CONSECUTIVE_FAILS" -gt 0 ]; then
+          log_msg "INFO: recovered after ${CONSECUTIVE_FAILS} failures (bat=${BAT}%, chg=${CHG})"
+        elif [ $((STEP % HEARTBEAT_EVERY)) -eq 0 ]; then
+          log_msg "INFO: alive step=${STEP} bat=${BAT}% chg=${CHG}"
+        fi
+        CONSECUTIVE_FAILS=0
         STEP=$((STEP + 1))
       else
         rm -f "${TMP_PNG}.new"
-        log_msg "WARN: failed to fetch dashboard PNG"
+        CONSECUTIVE_FAILS=$((CONSECUTIVE_FAILS + 1))
+        log_msg "WARN: failed to fetch dashboard PNG (fails=${CONSECUTIVE_FAILS}, bat=${BAT}%)"
+        if [ $((CONSECUTIVE_FAILS % 3)) -eq 0 ]; then
+          reset_wifi
+        fi
       fi
     else
-      log_msg "WARN: Wi-Fi did not connect within timeout"
+      CONSECUTIVE_FAILS=$((CONSECUTIVE_FAILS + 1))
+      log_msg "WARN: Wi-Fi did not connect within timeout (fails=${CONSECUTIVE_FAILS})"
+      if [ $((CONSECUTIVE_FAILS % 2)) -eq 0 ]; then
+        reset_wifi
+      fi
     fi
 
     if [ "$CURRENT_POWER_MODE" = "rtc" ]; then

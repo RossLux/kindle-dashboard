@@ -858,8 +858,17 @@ export function buildDashboardSvg(
   </svg>`;
 }
 
+// Обмежуємо нативний кеш libvips/sharp, щоб RSS сервера на Pi був стабільним тижнями
+sharp.cache({ memory: 32, files: 0, items: 10 });
+
+let cachedFontConfig: { customDir: string; fontDirs: string[]; defaultFontFamily: string } | null = null;
+
 function resolveFontConfig(): { fontDirs: string[]; defaultFontFamily: string } {
   const customDir = process.env.FONT_DIR || "./fonts";
+  if (cachedFontConfig && cachedFontConfig.customDir === customDir) {
+    return cachedFontConfig;
+  }
+
   const candidateDirs = [customDir, "/usr/share/fonts"];
   const fontDirs = candidateDirs.filter((dir) => existsSync(dir));
 
@@ -872,10 +881,12 @@ function resolveFontConfig(): { fontDirs: string[]; defaultFontFamily: string } 
     }
   }
 
-  return {
+  cachedFontConfig = {
+    customDir,
     fontDirs,
     defaultFontFamily: hasCustomInter ? "Inter" : "DejaVu Sans",
   };
+  return cachedFontConfig;
 }
 
 export async function renderKindlePng(
