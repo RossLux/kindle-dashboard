@@ -93,8 +93,34 @@ docs/
 
 ## Швидкий старт: 2. Клієнт на Kindle
 
-### Варіант А — Kindle з джейлбрейком WinterBreak2 v1.1.0+ (рекомендовано)
-Підключіть Kindle по USB до Mac/Linux (зʼявиться `/Volumes/Kindle`) і запустіть інсталятор:
+> **⚠️ Дисклеймер:** Цей проєкт створено виключно з освітньою та хобійною метою і він не повʼязаний з Amazon. Автор **не закликає** зламувати чи модифікувати ваш пристрій — усі дії з джейлбрейком ви виконуєте добровільно, **на власний страх і ризик** (це може порушувати гарантію або призвести до збою ПЗ). Програмне забезпечення надається «як є» (`AS IS`), без жодних гарантій. Якщо ви не хочете робити джейлбрейк — скористайтеся **Варіантом Б** через вбудований браузер.
+
+### Варіант А — Нативний режим (Jailbreak + FBInk, рекомендовано)
+
+#### Крок 2.1. Якщо Kindle ще НЕ має джейлбрейка (WinterBreak2 v1.1.0+)
+Актуальну сумісність прошивок завжди перевіряйте на [kindlemodding.org](https://kindlemodding.org/) перед початком.
+
+1. **Увімкніть Airplane Mode (режим польоту)** на Kindle — доки не заблоковано OTA-оновлення, Wi-Fi не вмикайте.
+2. Перевірте версію прошивки (**Settings → Device Options → Device Info**).
+3. Підключіть Kindle по USB до компʼютера (на macOS зʼявиться `/Volumes/Kindle`) і запустіть інсталятор **без `--skip-wb2`** — він видалить незавершені `update*.bin`, розпакує WinterBreak2 v1.1.0 та одразу скопіює клієнт дашборду:
+   ```bash
+   sh scripts/install-to-kindle.sh \
+     --server "http://<IP-СЕРВЕРА>:3080" \
+     --key "<DASHBOARD_KEY>" \
+     --width 1072 \
+     --height 1448
+   ```
+   *(Для Kindle Paperwhite 3/4/Voyage: `1072×1448`, Paperwhite 1/2: `758×1024`, Basic: `600×800`, Oasis 2/3: `1264×1680`.)*
+4. Безпечно витягніть (`Eject`) Kindle та відʼєднайте кабель.
+5. Вимкніть Airplane Mode, підключіть Kindle до домашнього Wi-Fi та відкрийте **Menu (три крапки) → Experimental Browser**.
+6. Перейдіть на `https://penguins184.xyz/wb2`, натисніть **Jailbreak** і дочекайтеся завершення та автоматичного перезавантаження.
+   - *Важливо:* **не встановлюйте** старий `Update_hotfix_universal.bin` поверх WinterBreak2 v1.1.0 — він уже містить блокування OTA, `FBInk` та підтримку `.sh`-скриптлетів.
+7. Після перезавантаження відкрийте бібліотеку Kindle і натисніть **`Kindle Dashboard (Auto)`**.
+
+*(Для класичної схеми з OTA Storage Padding / MRPI / KUAL / AdBreak див. детальний чекліст у [`docs/kindle-jailbreak-setup.md`](docs/kindle-jailbreak-setup.md).)*
+
+#### Крок 2.2. Якщо Kindle УЖЕ має джейлбрейк
+Підключіть Kindle по USB і запустіть інсталятор із `--skip-wb2`:
 
 ```bash
 sh scripts/install-to-kindle.sh \
@@ -104,7 +130,6 @@ sh scripts/install-to-kindle.sh \
   --width 1072 \
   --height 1448
 ```
-*(Для Kindle Paperwhite 3/4/Voyage: `1072×1448`, Paperwhite 1/2: `758×1024`, Basic: `600×800`, Oasis 2/3: `1264×1680`. Якщо Kindle ще не має джейлбрейка — запустіть без `--skip-wb2` або див. [`docs/kindle-jailbreak-setup.md`](docs/kindle-jailbreak-setup.md).)*
 
 Далі:
 1. Безпечно витягніть (`Eject`) Kindle та відʼєднайте кабель.
