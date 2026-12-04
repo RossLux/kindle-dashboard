@@ -12,6 +12,7 @@ import {
   setManualOutageOverride,
   updatePushedQuotas,
 } from "./collectors";
+import { getUiStrings, resolveDashboardLanguage, type DashboardLanguage } from "./i18n";
 import { buildDashboardSvg, renderKindlePng } from "./renderer";
 import type {
   DashboardBottomMode,
@@ -181,7 +182,7 @@ function validateOutageSchedule(raw: unknown): OutageSchedule | null {
   const statusText =
     typeof obj.statusText === "string" && obj.statusText.trim()
       ? obj.statusText.trim().slice(0, 64)
-      : "ручний графік";
+      : getUiStrings(resolveDashboardLanguage()).outageManualDefault;
   const staleReason =
     typeof obj.staleReason === "string" && obj.staleReason.trim()
       ? obj.staleReason.trim().slice(0, 80)
@@ -212,6 +213,7 @@ async function assembleData(
   charging: boolean,
   explicitRefreshSec: number | null,
   autoMode: boolean,
+  language: DashboardLanguage,
 ): Promise<DashboardData> {
   const now = new Date();
   const bottomMode = resolveBottomMode();
@@ -224,19 +226,20 @@ async function assembleData(
 
   if (bottomMode === "quotas") {
     const [weather, alert, secondaryAlert, outages, leftQuota, rightQuota] = await Promise.all([
-      fetchWeather(),
-      fetchAlertStatus(),
-      fetchSecondaryAlertStatus(),
-      fetchOutages(now),
-      fetchClaudeQuota(),
-      fetchRightQuota(),
+      fetchWeather(language),
+      fetchAlertStatus(language),
+      fetchSecondaryAlertStatus(language),
+      fetchOutages(now, language),
+      fetchClaudeQuota(language),
+      fetchRightQuota(language),
     ]);
     return {
       now,
+      language,
       batteryPct,
       charging,
       refreshIntervalSec,
-      holidaysText: getHolidaysForDate(now),
+      holidaysText: getHolidaysForDate(now, language),
       weather,
       alert,
       secondaryAlert,
@@ -248,19 +251,20 @@ async function assembleData(
   }
 
   const [weather, airQuality, alert, secondaryAlert, outages] = await Promise.all([
-    fetchWeather(),
-    fetchAirQuality(),
-    fetchAlertStatus(),
-    fetchSecondaryAlertStatus(),
-    fetchOutages(now),
+    fetchWeather(language),
+    fetchAirQuality(language),
+    fetchAlertStatus(language),
+    fetchSecondaryAlertStatus(language),
+    fetchOutages(now, language),
   ]);
 
   return {
     now,
+    language,
     batteryPct,
     charging,
     refreshIntervalSec,
-    holidaysText: getHolidaysForDate(now),
+    holidaysText: getHolidaysForDate(now, language),
     weather,
     airQuality,
     alert,
@@ -352,6 +356,8 @@ export async function handleRequest(req: Request): Promise<Response> {
   const batteryPct = parseBatteryParam(url.searchParams.get("bat"));
   const charging = url.searchParams.get("chg") === "1";
   const autoMode = url.searchParams.get("auto") === "1";
+  const rawLang = url.searchParams.get("lang");
+  const language = resolveDashboardLanguage(rawLang && rawLang.trim() ? rawLang : undefined);
   const rawInt = url.searchParams.get("int");
   const explicitRefreshSec =
     rawInt !== null && rawInt.trim() !== ""
@@ -359,7 +365,7 @@ export async function handleRequest(req: Request): Promise<Response> {
       : null;
 
   if (url.pathname === "/preview.svg") {
-    const data = await assembleData(batteryPct, charging, explicitRefreshSec, autoMode);
+    const data = await assembleData(batteryPct, charging, explicitRefreshSec, autoMode, language);
     const headers: Record<string, string> = {
       "Content-Type": "image/svg+xml; charset=utf-8",
       ...NO_CACHE_HEADERS,
@@ -371,7 +377,7 @@ export async function handleRequest(req: Request): Promise<Response> {
   }
 
   if (url.pathname === "/dashboard.png") {
-    const data = await assembleData(batteryPct, charging, explicitRefreshSec, autoMode);
+    const data = await assembleData(batteryPct, charging, explicitRefreshSec, autoMode, language);
     const png = await renderKindlePng(data, w, h);
     const headers: Record<string, string> = {
       "Content-Type": "image/png",
@@ -388,6 +394,7 @@ export async function handleRequest(req: Request): Promise<Response> {
     const params = [`w=${w}`, `h=${h}`];
     if (batteryPct !== null) params.push(`bat=${batteryPct}`);
     if (charging) params.push("chg=1");
+    if (rawLang && rawLang.trim()) params.push(`lang=${encodeURIComponent(language)}`);
     if (readKey) params.push(`key=${encodeURIComponent(readKey)}`);
     const baseImgUrl = `/dashboard.png?${params.join("&")}`;
     const initialSrc = `${baseImgUrl}&t=${Date.now()}`;

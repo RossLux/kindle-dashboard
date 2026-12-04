@@ -28,9 +28,10 @@ Designed specifically for daily life in Ukraine: live clock, weather & 3-day for
 - **Anti-Silent-Failure:** Upstream failures are never masked as "no alert" or "no outages". Stale cached data displays its timestamp badge; cold failures show an explicit error state. Built-in SWR cache with exponential backoff on `HTTP 429`.
 - **Smart Auto-Adaptive Power Management (`dash.sh`):**
   - **On wall power (`chg=1`):** Refreshes **every 1 minute (`60s`)**, aligned to the top of each minute (`:01–:02`), with no refresh pill shown.
-  - **On battery (`chg=0`):** Automatically switches to deep **RTC suspend** with Wi-Fi disabled between wakes — **5 min** daytime, **15 min** when battery `≤ 15%`, and **30 min** overnight (`00:00–07:00` Kyiv time), showing `оновлення кожні X хв` under the clock.
+  - **On battery (`chg=0`):** Automatically switches to deep **RTC suspend** with Wi-Fi disabled between wakes — **5 min** daytime, **15 min** when battery `≤ 15%`, and **30 min** overnight (`00:00–07:00` Kyiv time), showing `updates every X min` under the clock.
   - Automatic Wi-Fi toggle recovery after stale DHCP/router drops, hardware RTC `since_epoch` alarm verification, time-based 15-minute full E-Ink flash against ghosting, and a compact bounded persistent log (`extensions/kindledash/dash.log`).
 - **Key Isolation:** Separate read-only `DASHBOARD_KEY` (for Kindle) and write-only `PUSH_API_KEY` (`Authorization: Bearer` header only), fail-closed write endpoints, and constant-time key comparison (`timingSafeEqual`).
+- **Multilingual UI (`DASHBOARD_LANGUAGE`):** Supports **English** (default) and **Ukrainian** (`english` / `ukrainian` or `en` / `uk`), plus optional per-request `?lang=uk` / `?lang=en` preview override.
 
 ---
 
@@ -39,10 +40,11 @@ Designed specifically for daily life in Ukraine: live clock, weather & 3-day for
 ```text
 src/
   types.ts            # Dashboard data types with explicit error/unknown states
+  i18n.ts             # English (default) & Ukrainian UI strings + region name mapping
   collectors.ts       # Open-Meteo (weather + AQI), ubilling/alerts.in.ua, YASNO/OE IF, SWR cache
   renderer.ts         # SVG -> 8-bit 1-channel Grayscale PNG (resvg + sharp)
   server.ts           # Bun HTTP server, X-Refresh-Sec header, auth, ES3 browser view
-  dashboard.test.ts   # Automated test suite (26 tests)
+  dashboard.test.ts   # Automated test suite
 kindle-client/
   documents/          # WinterBreak2 / SH_Integration scriptlets for the Kindle Library
   extensions/kindledash/
@@ -153,11 +155,12 @@ Open `http://<SERVER-IP>:3080/?key=<DASHBOARD_KEY>&w=1072&h=1448` in the Kindle'
 | Variable | Default | Description |
 |---|---|---|
 | `HOST` / `PORT` | `127.0.0.1` / `3080` | Server bind host and port (use `HOST=0.0.0.0` for LAN access from Kindle) |
+| `DASHBOARD_LANGUAGE` | `english` | Dashboard UI language: `english` or `ukrainian` (also accepts `en` / `uk`; override per request with `?lang=`) |
 | `DASHBOARD_KEY` | — | Read-only key for `/dashboard.png`, `/preview.svg`, `/` |
 | `PUSH_API_KEY` | — | Separate write-only key for `POST /api/push-outages` and `/api/push-quotas` |
 | `WEATHER_LAT` / `WEATHER_LON` | `50.4501` / `30.5234` | City coordinates for Open-Meteo weather & air quality |
-| `ALERT_REGION_NAME` / `ALERT_REGION_UID` | `м. Київ` / `31` | Primary air-raid alert region (Ukrainian name for `ubilling`, UID for `alerts.in.ua`) |
-| `ALERT_SECONDARY_REGION_NAME` | *(disabled)* | Optional compact secondary alert pill on the right (e.g. `Львівська область`) |
+| `ALERT_REGION_NAME` / `ALERT_REGION_UID` | `Kyiv` / `31` | Primary air-raid alert region (accepts English or Ukrainian name for `ubilling`, UID for `alerts.in.ua`) |
+| `ALERT_SECONDARY_REGION_NAME` | *(disabled)* | Optional compact secondary alert pill on the right (e.g. `Lviv Oblast`) |
 | `OUTAGE_PROVIDER` / `OUTAGE_QUEUE` | `yasno` / `1.1` | `yasno` (Kyiv/Dnipro), `prykarpattia` (`svitlo.oe.if.ua`), or `manual` |
 | `DASHBOARD_BOTTOM_MODE` | `environment` | `environment` (3-day forecast + Air Quality) or `quotas` (AI quotas) |
 | `USB_REFRESH_SEC` / `BAT_DAY_REFRESH_SEC` | `60` / `300` | Refresh intervals on charger (1 min) and on battery daytime (5 min) |

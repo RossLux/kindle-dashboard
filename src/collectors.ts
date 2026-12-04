@@ -1,6 +1,15 @@
 import { readFile, rename, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import {
+  formatDecimalLocalized,
+  getNotableDays,
+  getUiStrings,
+  mapWmoCodeLocalized,
+  resolveDashboardLanguage,
+  resolveUbillingRegionKey,
+  type DashboardLanguage,
+} from "./i18n";
 import type {
   AirQualityStatus,
   AlertStatus,
@@ -190,7 +199,9 @@ async function withSwrCache<T extends { staleReason?: string }>(
   ttlMs: number,
   loader: () => Promise<T>,
   fallbackFactory: (reason: string) => T,
+  lang: DashboardLanguage = resolveDashboardLanguage(),
 ): Promise<T> {
+  const t = getUiStrings(lang);
   const nowMs = Date.now();
   const slot = (cacheStore.get(key) as CacheSlot<T> | undefined) ?? {
     fetchedAtMs: 0,
@@ -203,7 +214,7 @@ async function withSwrCache<T extends { staleReason?: string }>(
   if (slot.value && nowMs < Math.max(slot.fetchedAtMs + ttlMs, slot.nextAllowedAtMs)) {
     if (nowMs < slot.nextAllowedAtMs && nowMs >= slot.fetchedAtMs + ttlMs) {
       const errSuffix = slot.lastError ? ` (${slot.lastError.slice(0, 22)})` : "";
-      return { ...slot.value, staleReason: `кеш ${formatKyivHHMM(slot.fetchedAtMs)}${errSuffix}` };
+      return { ...slot.value, staleReason: `${t.staleCache(formatKyivHHMM(slot.fetchedAtMs))}${errSuffix}` };
     }
     return slot.value;
   }
@@ -239,7 +250,7 @@ async function withSwrCache<T extends { staleReason?: string }>(
       if (slot.value) {
         return {
           ...slot.value,
-          staleReason: `кеш ${formatKyivHHMM(slot.fetchedAtMs)} (${msg.slice(0, 22)})`,
+          staleReason: `${t.staleCache(formatKyivHHMM(slot.fetchedAtMs))} (${msg.slice(0, 22)})`,
         };
       }
       return fallbackFactory(msg);
@@ -251,47 +262,12 @@ async function withSwrCache<T extends { staleReason?: string }>(
   return slot.inFlight;
 }
 
-// --- Notable dates dictionary (MM-DD) ---
-const UA_DAYS: Record<string, string[]> = {
-  "01-22": ["День Соборності України"],
-  "02-20": ["День Героїв Небесної Сотні"],
-  "03-09": ["День народження Тараса Шевченка"],
-  "05-08": ["День пам'яті та перемоги над нацизмом"],
-  "05-15": ["Всесвітній день вишиванки", "Міжнародний день сім'ї"],
-  "06-28": ["День Конституції України"],
-  "07-15": ["День Української Державності"],
-  "08-23": ["День Державного Прапора України"],
-  "08-24": ["День Незалежності України"],
-  "10-01": ["День захисників і захисниць України", "День українського козацтва"],
-  "10-27": ["День української писемності та мови"],
-  "11-09": ["Всеукраїнський день працівників культури"],
-  "11-10": ["Всесвітній день науки", "Всесвітній день молоді"],
-  "11-11": ["День пам'яті загиблих у Першій світовій війні"],
-  "11-17": ["Міжнародний день студентів"],
-  "11-21": ["День Гідності та Свободи"],
-  "12-06": ["День Збройних Сил України", "День Святого Миколая"],
-  "12-25": ["Різдво Христове"],
-};
-
-export function getHolidaysForDate(date: Date): string {
+export function getHolidaysForDate(
+  date: Date,
+  lang: DashboardLanguage = resolveDashboardLanguage(),
+): string {
   const clk = getKyivClock(date);
-  const items = UA_DAYS[`${clk.month}-${clk.day}`];
-  return items ? items.join(" · ") : "";
-}
-
-function mapWmoCode(code: number): string {
-  if (code === 0) return "ясно";
-  if (code === 1) return "переважно ясно";
-  if (code === 2) return "мінлива хмарність";
-  if (code === 3) return "хмарно";
-  if (code === 45 || code === 48) return "туман";
-  if (code >= 51 && code <= 57) return "мряка";
-  if (code >= 61 && code <= 67) return "дощ";
-  if (code >= 71 && code <= 77) return "сніг";
-  if (code >= 80 && code <= 82) return "злива";
-  if (code >= 85 && code <= 86) return "снігопад";
-  if (code >= 95) return "гроза";
-  return "хмарно";
+  return getNotableDays(`${clk.month}-${clk.day}`, lang);
 }
 
 function parseOpenMeteoHHMM(raw: unknown): string | undefined {
@@ -304,9 +280,12 @@ function asFiniteNumber(val: unknown): number | null {
   return typeof val === "number" && Number.isFinite(val) ? val : null;
 }
 
-export async function fetchWeather(): Promise<WeatherStatus> {
+export async function fetchWeather(
+  lang: DashboardLanguage = resolveDashboardLanguage(),
+): Promise<WeatherStatus> {
+  const t = getUiStrings(lang);
   return withSwrCache<WeatherStatus>(
-    "weather",
+    `weather:${lang}`,
     10 * 60_000,
     async () => {
       const lat = process.env.WEATHER_LAT || "50.4501";
@@ -339,7 +318,7 @@ export async function fetchWeather(): Promise<WeatherStatus> {
       };
       const rawTemp = asFiniteNumber(data.current?.temperature_2m);
       if (rawTemp === null) {
-        throw new Error("погода без температури");
+        throw new Error("weather missing temperature");
       }
       const rounded = Math.round(rawTemp);
       const code = asFiniteNumber(data.current?.weather_code) ?? 3;
@@ -379,16 +358,19 @@ export async function fetchWeather(): Promise<WeatherStatus> {
         sunriseHHMM: parseOpenMeteoHHMM(data.daily?.sunrise?.[0]),
         sunsetHHMM: parseOpenMeteoHHMM(data.daily?.sunset?.[0]),
         daily,
-        description: mapWmoCode(code),
+        description: mapWmoCodeLocalized(code, lang),
       };
     },
-    (reason) => ({ tempC: null, description: "немає даних", staleReason: reason }),
+    (reason) => ({ tempC: null, description: t.weatherNoData, staleReason: reason }),
+    lang,
   );
 }
 
-export async function fetchAirQuality(): Promise<AirQualityStatus> {
+export async function fetchAirQuality(
+  lang: DashboardLanguage = resolveDashboardLanguage(),
+): Promise<AirQualityStatus> {
   return withSwrCache<AirQualityStatus>(
-    "air-quality",
+    `air-quality:${lang}`,
     15 * 60_000,
     async () => {
       const lat = process.env.WEATHER_LAT || "50.4501";
@@ -409,7 +391,7 @@ export async function fetchAirQuality(): Promise<AirQualityStatus> {
       const rawPm25 = asFiniteNumber(data.current?.pm2_5);
       const rawPm10 = asFiniteNumber(data.current?.pm10);
       if (rawAqi === null && rawPm25 === null && rawPm10 === null) {
-        throw new Error("немає даних AQI");
+        throw new Error("AQI data missing");
       }
       return {
         europeanAqi: rawAqi !== null ? Math.round(Math.max(0, rawAqi)) : null,
@@ -418,6 +400,7 @@ export async function fetchAirQuality(): Promise<AirQualityStatus> {
       };
     },
     (reason) => ({ europeanAqi: null, pm25: null, pm10: null, staleReason: reason }),
+    lang,
   );
 }
 
@@ -490,10 +473,12 @@ function lookupUbillingRegion(
   states: UbillingStatesMap,
   regionName: string,
 ): { alertnow?: unknown; changed?: unknown } | undefined {
+  const ukKey = resolveUbillingRegionKey(regionName);
+  if (states[ukKey]) return states[ukKey];
   if (states[regionName]) return states[regionName];
   // Only allow exact Kyiv city synonyms (never confuse with Kyiv Oblast)
-  if (regionName === "м. Київ" && states["Київ"]) return states["Київ"];
-  if (regionName === "Київ" && states["м. Київ"]) return states["м. Київ"];
+  if (ukKey === "м. Київ" && states["Київ"]) return states["Київ"];
+  if (ukKey === "Київ" && states["м. Київ"]) return states["м. Київ"];
   return undefined;
 }
 
@@ -501,7 +486,7 @@ async function fetchAlertFromUbilling(regionName: string): Promise<AlertStatus> 
   const states = await fetchUbillingStatesShared();
   const state = lookupUbillingRegion(states, regionName);
   if (!state || typeof state.alertnow !== "boolean") {
-    throw new Error(`регіон "${regionName}" не знайдено`);
+    throw new Error(`region "${regionName}" not found`);
   }
   return {
     active: state.alertnow,
@@ -514,6 +499,7 @@ async function fetchRegionAlertStatus(
   cacheKey: string,
   regionName: string,
   uid: string,
+  lang: DashboardLanguage = resolveDashboardLanguage(),
 ): Promise<AlertStatus> {
   return withSwrCache<AlertStatus>(
     cacheKey,
@@ -544,29 +530,39 @@ async function fetchRegionAlertStatus(
       return await fetchAlertFromUbilling(regionName);
     },
     (reason) => ({ active: null, regionName, staleReason: reason }),
+    lang,
   );
 }
 
-export async function fetchAlertStatus(): Promise<AlertStatus> {
+export async function fetchAlertStatus(
+  lang: DashboardLanguage = resolveDashboardLanguage(),
+): Promise<AlertStatus> {
   const regionName = process.env.ALERT_REGION_NAME?.trim() || "м. Київ";
   const uid = process.env.ALERT_REGION_UID?.trim() || "31";
-  return fetchRegionAlertStatus(`alerts:primary:${regionName}`, regionName, uid);
+  return fetchRegionAlertStatus(`alerts:primary:${lang}:${regionName}`, regionName, uid, lang);
 }
 
-export async function fetchSecondaryAlertStatus(): Promise<AlertStatus | null> {
+export async function fetchSecondaryAlertStatus(
+  lang: DashboardLanguage = resolveDashboardLanguage(),
+): Promise<AlertStatus | null> {
   const trimmed = (process.env.ALERT_SECONDARY_REGION_NAME || "").trim();
   if (!trimmed || /^(none|off|false|-)$/i.test(trimmed)) {
     return null;
   }
   const primaryRegion = process.env.ALERT_REGION_NAME?.trim() || "м. Київ";
-  if (trimmed === primaryRegion) {
+  if (resolveUbillingRegionKey(trimmed) === resolveUbillingRegionKey(primaryRegion)) {
     return null;
   }
   const uid = process.env.ALERT_SECONDARY_REGION_UID?.trim() || "";
-  return fetchRegionAlertStatus(`alerts:secondary:${trimmed}`, trimmed, uid);
+  return fetchRegionAlertStatus(`alerts:secondary:${lang}:${trimmed}`, trimmed, uid, lang);
 }
 
-export function computeOutageSummary(halfHours: SlotState[], now: Date): string {
+export function computeOutageSummary(
+  halfHours: SlotState[],
+  now: Date,
+  lang: DashboardLanguage = resolveDashboardLanguage(),
+): string {
+  const t = getUiStrings(lang);
   const clk = getKyivClock(now);
   const curIdx = clk.hour * 2 + (clk.minute >= 30 ? 1 : 0);
   const current = halfHours[curIdx] ?? "on";
@@ -579,25 +575,25 @@ export function computeOutageSummary(halfHours: SlotState[], now: Date): string 
 
   if (current === "off") {
     for (let i = curIdx + 1; i < 48; i++) {
-      if (halfHours[i] === "on") return `увімкнуть о ${idxToTime(i)}`;
+      if (halfHours[i] === "on") return t.outagePowerOnAt(idxToTime(i));
     }
-    return "вимкнено до кінця доби";
+    return t.outageOffUntilEndOfDay;
   }
 
   for (let i = curIdx + 1; i < 48; i++) {
-    if (halfHours[i] === "off") return `вимкнуть о ${idxToTime(i)}`;
+    if (halfHours[i] === "off") return t.outagePowerOffAt(idxToTime(i));
   }
 
   if (current === "maybe") {
-    return "можливе відключення";
+    return t.outagePossibleNow;
   }
   if (halfHours.some((s) => s === "off")) {
-    return "відключень більше немає";
+    return t.outageNoMoreToday;
   }
   if (halfHours.some((s) => s === "maybe")) {
-    return "можливі відключення";
+    return t.outagePossibleToday;
   }
-  return "без відключень";
+  return t.outageNone;
 }
 
 let manualOutageOverride: {
@@ -671,22 +667,25 @@ export function computePowerHours(halfHours: SlotState[]): {
   };
 }
 
-function formatHoursUk(hours: number): string {
-  return Number.isInteger(hours) ? String(hours) : hours.toFixed(1).replace(".", ",");
-}
-
-export function formatOutageHoursSummary(halfHours: SlotState[]): string {
+export function formatOutageHoursSummary(
+  halfHours: SlotState[],
+  lang: DashboardLanguage = resolveDashboardLanguage(),
+): string {
+  const t = getUiStrings(lang);
   const { onHours, offHours, maybeHours } = computePowerHours(halfHours);
   if (offHours === 0 && maybeHours === 0) {
-    return "24 год зі світлом";
+    return t.outageHours24On;
   }
+  const onStr = formatDecimalLocalized(onHours, lang);
+  const offStr = formatDecimalLocalized(offHours, lang);
+  const maybeStr = formatDecimalLocalized(maybeHours, lang);
   if (offHours > 0 && maybeHours > 0) {
-    return `світло ${formatHoursUk(onHours)} год · без ${formatHoursUk(offHours)} · можл. ${formatHoursUk(maybeHours)}`;
+    return t.outageHoursAll(onStr, offStr, maybeStr);
   }
   if (offHours > 0) {
-    return `світло ${formatHoursUk(onHours)} год · без ${formatHoursUk(offHours)} год`;
+    return t.outageHoursOnOff(onStr, offStr);
   }
-  return `світло ${formatHoursUk(onHours)} год · можл. ${formatHoursUk(maybeHours)} год`;
+  return t.outageHoursOnMaybe(onStr, maybeStr);
 }
 
 function parseYasnoSlots(slots: Array<{ start: number; end: number; type: string }>): SlotState[] {
@@ -706,7 +705,11 @@ function parseYasnoSlots(slots: Array<{ start: number; end: number; type: string
   return halfHours;
 }
 
-export async function fetchOutages(now: Date): Promise<OutageSchedule> {
+export async function fetchOutages(
+  now: Date,
+  lang: DashboardLanguage = resolveDashboardLanguage(),
+): Promise<OutageSchedule> {
+  const t = getUiStrings(lang);
   const queue = process.env.OUTAGE_QUEUE || "1.1";
   const provider = (process.env.OUTAGE_PROVIDER || "yasno").toLowerCase();
   const todayKey = getKyivDateKey(now);
@@ -717,24 +720,24 @@ export async function fetchOutages(now: Date): Promise<OutageSchedule> {
       return {
         queue,
         halfHours: Array(48).fill("maybe"),
-        statusText: "очікує ручний графік",
+        statusText: t.outageWaitingManual,
         loadFailed: true,
-        staleReason: "немає даних",
+        staleReason: t.outageNoData,
       };
     }
     const isPrevDay = manualOutageOverride.kyivDate !== todayKey;
     return {
       ...manualOutageOverride.schedule,
       loadFailed: false,
-      statusText: computeOutageSummary(manualOutageOverride.schedule.halfHours, now),
+      statusText: computeOutageSummary(manualOutageOverride.schedule.halfHours, now, lang),
       staleReason: isPrevDay
-        ? `ручний за ${manualOutageOverride.kyivDate}`
+        ? t.staleManualDate(manualOutageOverride.kyivDate)
         : manualOutageOverride.schedule.staleReason,
     };
   }
 
   const cached = await withSwrCache<OutageSchedule>(
-    `outages:${provider}:${queue}:${todayKey}`,
+    `outages:${lang}:${provider}:${queue}:${todayKey}`,
     5 * 60_000,
     async () => {
       if (provider === "prykarpattia") {
@@ -782,18 +785,18 @@ export async function fetchOutages(now: Date): Promise<OutageSchedule> {
               tomorrow = {
                 dateLabel: tomorrowInfo.ddmm,
                 halfHours: tomorrowHalfHours,
-                statusText: formatOutageHoursSummary(tomorrowHalfHours),
+                statusText: formatOutageHoursSummary(tomorrowHalfHours, lang),
               };
             }
             return {
               queue,
               halfHours,
-              statusText: computeOutageSummary(halfHours, now),
+              statusText: computeOutageSummary(halfHours, now, lang),
               tomorrow,
               loadFailed: false,
             };
           }
-          directFailureReason = `OE IF: немає даних за ${todayKyiv}`;
+          directFailureReason = `OE IF: no data for ${todayKyiv}`;
         } else {
           directFailureReason = `OE IF HTTP ${directRes.status}`;
         }
@@ -821,7 +824,7 @@ export async function fetchOutages(now: Date): Promise<OutageSchedule> {
           };
           const hoursList = data.graphs?.today?.hoursList;
           if (!Array.isArray(hoursList)) {
-            throw new Error("OE IF search: відсутній hoursList");
+            throw new Error("OE IF search: missing hoursList");
           }
           const detectedQueue =
             data.current?.queue && data.current?.subQueue
@@ -835,19 +838,19 @@ export async function fetchOutages(now: Date): Promise<OutageSchedule> {
             tomorrow = {
               dateLabel: tomorrowInfo.ddmm,
               halfHours: tomorrowHalfHours,
-              statusText: formatOutageHoursSummary(tomorrowHalfHours),
+              statusText: formatOutageHoursSummary(tomorrowHalfHours, lang),
             };
           }
           return {
             queue: detectedQueue,
             halfHours,
-            statusText: computeOutageSummary(halfHours, now),
+            statusText: computeOutageSummary(halfHours, now, lang),
             tomorrow,
             loadFailed: false,
           };
         }
 
-        throw new Error(directFailureReason || "OE IF помилка");
+        throw new Error(directFailureReason || "OE IF error");
       }
 
       if (provider === "yasno") {
@@ -870,28 +873,28 @@ export async function fetchOutages(now: Date): Promise<OutageSchedule> {
           }
         >;
         const today = json[queue]?.today;
-        if (!today) throw new Error(`чергу ${queue} не знайдено`);
+        if (!today) throw new Error(`queue ${queue} not found`);
 
         if (today.status === "EmergencyShutdowns") {
           return {
             queue,
             halfHours: Array(48).fill("maybe"),
-            statusText: "екстрені відключення",
+            statusText: t.outageEmergency,
             loadFailed: true,
-            staleReason: "Екстрені відключення (без графіка)",
+            staleReason: t.outageEmergencyNoSchedule,
           };
         }
         if (today.status === "WaitingForSchedule") {
           return {
             queue,
             halfHours: Array(48).fill("maybe"),
-            statusText: "очікує графік",
+            statusText: t.outageWaitingSchedule,
             loadFailed: true,
-            staleReason: "YASNO формує графік",
+            staleReason: t.outageYasnoBuilding,
           };
         }
         if (!Array.isArray(today.slots)) {
-          throw new Error(`чергу ${queue}: немає слотів`);
+          throw new Error(`queue ${queue}: missing slots`);
         }
 
         const halfHours = parseYasnoSlots(today.slots);
@@ -907,37 +910,38 @@ export async function fetchOutages(now: Date): Promise<OutageSchedule> {
           tomorrow = {
             dateLabel: tomorrowInfo.ddmm,
             halfHours: tomorrowHalfHours,
-            statusText: formatOutageHoursSummary(tomorrowHalfHours),
+            statusText: formatOutageHoursSummary(tomorrowHalfHours, lang),
           };
         }
 
         return {
           queue,
           halfHours,
-          statusText: computeOutageSummary(halfHours, now),
+          statusText: computeOutageSummary(halfHours, now, lang),
           tomorrow,
           loadFailed: false,
         };
       }
 
-      throw new Error(`невідомий OUTAGE_PROVIDER="${provider}"`);
+      throw new Error(`unknown OUTAGE_PROVIDER="${provider}"`);
     },
     (reason) => {
       if (manualOutageOverride && manualOutageOverride.kyivDate === todayKey) {
         return {
           ...manualOutageOverride.schedule,
           loadFailed: false,
-          staleReason: `ручний кеш ${formatKyivHHMM(manualOutageOverride.updatedAtMs)}`,
+          staleReason: t.staleManualCache(formatKyivHHMM(manualOutageOverride.updatedAtMs)),
         };
       }
       return {
         queue,
         halfHours: Array(48).fill("maybe"),
-        statusText: "збій завантаження графіка",
+        statusText: t.outageLoadFailed,
         loadFailed: true,
         staleReason: reason,
       };
     },
+    lang,
   );
 
   // Never overwrite an error status with "no outages"
@@ -948,7 +952,7 @@ export async function fetchOutages(now: Date): Promise<OutageSchedule> {
   // Always recompute the next power transition label relative to the current render time
   return {
     ...cached,
-    statusText: computeOutageSummary(cached.halfHours, now),
+    statusText: computeOutageSummary(cached.halfHours, now, lang),
   };
 }
 
@@ -1021,17 +1025,20 @@ async function maybeRefreshClaudeToken(
   return refreshed.access_token;
 }
 
-export async function fetchClaudeQuota(): Promise<ProviderQuota> {
+export async function fetchClaudeQuota(
+  lang: DashboardLanguage = resolveDashboardLanguage(),
+): Promise<ProviderQuota> {
+  const t = getUiStrings(lang);
   if (pushedQuotas.left) {
     const ageMin = Math.max(0, Math.round((Date.now() - pushedQuotas.left.atMs) / 60_000));
     return {
       ...pushedQuotas.left.quota,
-      staleReason: ageMin > 20 ? `пуш ${ageMin} хв тому` : pushedQuotas.left.quota.staleReason,
+      staleReason: ageMin > 20 ? t.stalePushAgo(ageMin) : pushedQuotas.left.quota.staleReason,
     };
   }
 
   return withSwrCache<ProviderQuota>(
-    "quota:claude",
+    `quota:claude:${lang}`,
     3 * 60_000,
     async () => {
       const credPath =
@@ -1040,7 +1047,7 @@ export async function fetchClaudeQuota(): Promise<ProviderQuota> {
       const parsed = JSON.parse(raw) as {
         claudeAiOauth?: { accessToken?: string; refreshToken?: string; expiresAt?: number };
       };
-      if (!parsed.claudeAiOauth) throw new Error("немає секції claudeAiOauth");
+      if (!parsed.claudeAiOauth) throw new Error("missing claudeAiOauth section");
       const token = await maybeRefreshClaudeToken(credPath, parsed.claudeAiOauth);
 
       const res = await fetch("https://api.anthropic.com/api/oauth/usage", {
@@ -1063,7 +1070,7 @@ export async function fetchClaudeQuota(): Promise<ProviderQuota> {
       const windows: QuotaWindow[] = [];
       if (usage.five_hour && typeof usage.five_hour.utilization === "number") {
         windows.push({
-          label: "5 год",
+          label: t.quotaWindow5h,
           usedPct: Math.round(usage.five_hour.utilization),
           resetsAtIso: typeof usage.five_hour.resets_at === "string" ? usage.five_hour.resets_at : "",
           windowMinutes: 300,
@@ -1071,32 +1078,36 @@ export async function fetchClaudeQuota(): Promise<ProviderQuota> {
       }
       if (usage.seven_day && typeof usage.seven_day.utilization === "number") {
         windows.push({
-          label: "тиждень",
+          label: t.quotaWindowWeekly,
           usedPct: Math.round(usage.seven_day.utilization),
           resetsAtIso: typeof usage.seven_day.resets_at === "string" ? usage.seven_day.resets_at : "",
           windowMinutes: 10080,
         });
       }
       if (windows.length === 0) {
-        throw new Error("Anthropic: порожні вікна квот");
+        throw new Error("Anthropic: empty quota windows");
       }
       return { title: "Claude", icon: "claude", windows, fetchedAtMs: Date.now() };
     },
     (reason) => ({ title: "Claude", icon: "claude", windows: [], staleReason: reason }),
+    lang,
   );
 }
 
-export async function fetchCodexQuota(): Promise<ProviderQuota> {
+export async function fetchCodexQuota(
+  lang: DashboardLanguage = resolveDashboardLanguage(),
+): Promise<ProviderQuota> {
+  const t = getUiStrings(lang);
   if (pushedQuotas.right) {
     const ageMin = Math.max(0, Math.round((Date.now() - pushedQuotas.right.atMs) / 60_000));
     return {
       ...pushedQuotas.right.quota,
-      staleReason: ageMin > 20 ? `пуш ${ageMin} хв тому` : pushedQuotas.right.quota.staleReason,
+      staleReason: ageMin > 20 ? t.stalePushAgo(ageMin) : pushedQuotas.right.quota.staleReason,
     };
   }
 
   return withSwrCache<ProviderQuota>(
-    "quota:codex",
+    `quota:codex:${lang}`,
     3 * 60_000,
     async () => {
       const authPath = process.env.CODEX_AUTH_PATH || join(homedir(), ".codex", "auth.json");
@@ -1105,7 +1116,7 @@ export async function fetchCodexQuota(): Promise<ProviderQuota> {
         tokens?: { access_token?: string; account_id?: string };
       };
       const token = parsed.tokens?.access_token;
-      if (!token) throw new Error("відсутній tokens.access_token");
+      if (!token) throw new Error("missing tokens.access_token");
 
       const headers: Record<string, string> = {
         Authorization: `Bearer ${token}`,
@@ -1139,7 +1150,7 @@ export async function fetchCodexQuota(): Promise<ProviderQuota> {
       const sec = data.rate_limit?.secondary_window;
       if (sec && typeof sec.used_percent === "number") {
         windows.push({
-          label: "тиждень",
+          label: t.quotaWindowWeekly,
           usedPct: Math.round(sec.used_percent),
           resetsAtIso:
             typeof sec.reset_at === "number" && Number.isFinite(sec.reset_at)
@@ -1151,7 +1162,7 @@ export async function fetchCodexQuota(): Promise<ProviderQuota> {
       const pri = data.rate_limit?.primary_window;
       if (pri && typeof pri.used_percent === "number" && (!sec || (pri.limit_window_seconds ?? 18000) < 86400)) {
         windows.push({
-          label: "5 год",
+          label: t.quotaWindow5h,
           usedPct: Math.round(pri.used_percent),
           resetsAtIso:
             typeof pri.reset_at === "number" && Number.isFinite(pri.reset_at)
@@ -1161,11 +1172,12 @@ export async function fetchCodexQuota(): Promise<ProviderQuota> {
         });
       }
       if (windows.length === 0) {
-        throw new Error("Codex: порожні вікна квот");
+        throw new Error("Codex: empty quota windows");
       }
       return { title: "Codex", icon: "codex", windows, fetchedAtMs: Date.now() };
     },
     (reason) => ({ title: "Codex", icon: "codex", windows: [], staleReason: reason }),
+    lang,
   );
 }
 
@@ -1204,7 +1216,11 @@ function normalizeResetIso(raw: unknown): string {
  * Parses `agy -p /usage --output-format json` or TSV output from `agy -p "/usage"`
  * and returns the 5-hour + weekly Gemini Models windows (inverting remaining -> usedPct).
  */
-export function parseAntigravityUsage(rawText: string): QuotaWindow[] {
+export function parseAntigravityUsage(
+  rawText: string,
+  lang: DashboardLanguage = resolveDashboardLanguage(),
+): QuotaWindow[] {
+  const t = getUiStrings(lang);
   const trimmed = rawText.trim();
   if (!trimmed) return [];
 
@@ -1274,9 +1290,9 @@ export function parseAntigravityUsage(rawText: string): QuotaWindow[] {
 
           const usedPct = Math.round((1 - rem) * 100);
           if (is5h && !win5h) {
-            win5h = { label: "5 год", usedPct, resetsAtIso: resetIso, windowMinutes: 300 };
+            win5h = { label: t.quotaWindow5h, usedPct, resetsAtIso: resetIso, windowMinutes: 300 };
           } else if (isWeekly && !winWeekly) {
-            winWeekly = { label: "тиждень", usedPct, resetsAtIso: resetIso, windowMinutes: 10080 };
+            winWeekly = { label: t.quotaWindowWeekly, usedPct, resetsAtIso: resetIso, windowMinutes: 10080 };
           }
         }
       }
@@ -1306,9 +1322,9 @@ export function parseAntigravityUsage(rawText: string): QuotaWindow[] {
       const is5h = l.includes("five hour") || l.includes("5 hour") || l.includes("5-hour");
       const isWeekly = l.includes("week");
       if (is5h && !win5h) {
-        win5h = { label: "5 год", usedPct, resetsAtIso: resetIso, windowMinutes: 300 };
+        win5h = { label: t.quotaWindow5h, usedPct, resetsAtIso: resetIso, windowMinutes: 300 };
       } else if (isWeekly && !winWeekly) {
-        winWeekly = { label: "тиждень", usedPct, resetsAtIso: resetIso, windowMinutes: 10080 };
+        winWeekly = { label: t.quotaWindowWeekly, usedPct, resetsAtIso: resetIso, windowMinutes: 10080 };
       }
     }
   }
@@ -1319,11 +1335,14 @@ export function parseAntigravityUsage(rawText: string): QuotaWindow[] {
   return result;
 }
 
-export async function fetchGeminiQuota(): Promise<ProviderQuota> {
+export async function fetchGeminiQuota(
+  lang: DashboardLanguage = resolveDashboardLanguage(),
+): Promise<ProviderQuota> {
+  const t = getUiStrings(lang);
   if (pushedQuotas.right) {
     const ageMin = Math.max(0, Math.round((Date.now() - pushedQuotas.right.atMs) / 60_000));
     const snapshotTag =
-      ageMin > 30 ? `знімок ${formatKyivHHMM(pushedQuotas.right.atMs)}` : pushedQuotas.right.quota.staleReason;
+      ageMin > 30 ? t.staleSnapshot(formatKyivHHMM(pushedQuotas.right.atMs)) : pushedQuotas.right.quota.staleReason;
     return {
       ...pushedQuotas.right.quota,
       staleReason: snapshotTag,
@@ -1337,13 +1356,13 @@ export async function fetchGeminiQuota(): Promise<ProviderQuota> {
 
   try {
     const [raw, st] = await Promise.all([readFile(filePath, "utf8"), stat(filePath)]);
-    const windows = parseAntigravityUsage(raw);
+    const windows = parseAntigravityUsage(raw, lang);
     if (windows.length === 0) {
       return {
         title: "Gemini",
         icon: "gemini",
         windows: [],
-        staleReason: "невалідний знімок /usage",
+        staleReason: t.geminiInvalidSnapshot,
       };
     }
     const ageMin = Math.max(0, Math.round((Date.now() - st.mtimeMs) / 60_000));
@@ -1352,24 +1371,26 @@ export async function fetchGeminiQuota(): Promise<ProviderQuota> {
       icon: "gemini",
       windows,
       fetchedAtMs: st.mtimeMs,
-      staleReason: ageMin > 30 ? `знімок ${formatKyivHHMM(st.mtimeMs)}` : undefined,
+      staleReason: ageMin > 30 ? t.staleSnapshot(formatKyivHHMM(st.mtimeMs)) : undefined,
     };
   } catch {
     return {
       title: "Gemini",
       icon: "gemini",
       windows: [],
-      staleReason: "оновіть: agy -p /usage",
+      staleReason: t.geminiUpdateHint,
     };
   }
 }
 
-export async function fetchRightQuota(): Promise<ProviderQuota> {
+export async function fetchRightQuota(
+  lang: DashboardLanguage = resolveDashboardLanguage(),
+): Promise<ProviderQuota> {
   const provider = (process.env.RIGHT_QUOTA_PROVIDER || "gemini").trim().toLowerCase();
   if (provider === "codex") {
-    return fetchCodexQuota();
+    return fetchCodexQuota(lang);
   }
-  return fetchGeminiQuota();
+  return fetchGeminiQuota(lang);
 }
 
 export function resetCollectorsStateForTests(): void {

@@ -1,7 +1,11 @@
+import type { DashboardLanguage } from "./i18n";
+
+export type { DashboardLanguage };
+
 export type SlotState = "on" | "off" | "maybe";
 
 export interface QuotaWindow {
-  label: string;          // e.g. "5 год" | "тиждень"
+  label: string;          // e.g. "5h" | "weekly" (or "5 год" | "тиждень")
   usedPct: number;        // 0..100
   resetsAtIso: string;    // ISO timestamp (may be "" if unknown)
   windowMinutes: number;  // 300 for 5h, 10080 for 7d
@@ -69,6 +73,7 @@ export type DashboardBottomMode = "environment" | "quotas";
 
 export interface DashboardData {
   now: Date;
+  language?: DashboardLanguage;
   batteryPct: number | null;
   charging: boolean;
   refreshIntervalSec?: number | null;

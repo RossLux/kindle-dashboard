@@ -2,6 +2,17 @@ import { existsSync, readdirSync } from "node:fs";
 import { Resvg } from "@resvg/resvg-js";
 import sharp from "sharp";
 import { formatOutageHoursSummary, getKyivClock } from "./collectors";
+import {
+  CAP_SHORT_WEEKDAYS_BY_LANG,
+  FULL_WEEKDAYS_BY_LANG,
+  SHORT_WEEKDAYS_BY_LANG,
+  formatOneDecimalLocalized,
+  formatRegionDisplayName,
+  getAqiLabel,
+  getUiStrings,
+  resolveDashboardLanguage,
+  type DashboardLanguage,
+} from "./i18n";
 import type {
   AirQualityStatus,
   DashboardData,
@@ -13,17 +24,6 @@ import type {
 } from "./types";
 
 const KYIV_TZ = "Europe/Kyiv";
-const SHORT_WEEKDAYS = ["нд", "пн", "вт", "ср", "чт", "пт", "сб"];
-const CAP_SHORT_WEEKDAYS = ["Нд", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"];
-const FULL_WEEKDAYS_NOMINATIVE = [
-  "неділя",
-  "понеділок",
-  "вівторок",
-  "середа",
-  "четвер",
-  "п'ятниця",
-  "субота",
-];
 const FONT_STACK = "Inter, DejaVu Sans, Liberation Sans, Noto Sans, FreeSans, sans-serif";
 
 function esc(str: string): string {
@@ -43,7 +43,7 @@ function truncateText(str: string, maxChars: number): string {
 function compactStaleBadge(staleReason?: string): string {
   if (!staleReason) return "";
   const m = staleReason.match(
-    /(кеш \d{2}:\d{2}|знімок \d{2}:\d{2}|пуш \d+ хв тому|ручний кеш \d{2}:\d{2}|ручний за \d{4}-\d{2}-\d{2})/,
+    /(кеш \d{2}:\d{2}|знімок \d{2}:\d{2}|пуш \d+ хв тому|ручний кеш \d{2}:\d{2}|ручний за \d{4}-\d{2}-\d{2}|cache \d{2}:\d{2}|snap \d{2}:\d{2}|push \d+m ago|manual \d{2}:\d{2}|manual \d{4}-\d{2}-\d{2})/,
   );
   if (m) return m[1];
   return truncateText(staleReason, 22);
@@ -78,7 +78,7 @@ function wrapLines(text: string, maxCharsPerLine: number, maxLines: number): str
 }
 
 function formatHeaderTime(date: Date): string {
-  return new Intl.DateTimeFormat("uk-UA", {
+  return new Intl.DateTimeFormat("en-GB", {
     timeZone: KYIV_TZ,
     hour: "2-digit",
     minute: "2-digit",
@@ -86,9 +86,9 @@ function formatHeaderTime(date: Date): string {
   }).format(date);
 }
 
-function formatHeaderDate(date: Date): string {
-  const wd = FULL_WEEKDAYS_NOMINATIVE[getKyivClock(date).weekdayIdx] ?? "";
-  const dayMonth = new Intl.DateTimeFormat("uk-UA", {
+function formatHeaderDate(date: Date, lang: DashboardLanguage): string {
+  const wd = FULL_WEEKDAYS_BY_LANG[lang][getKyivClock(date).weekdayIdx] ?? "";
+  const dayMonth = new Intl.DateTimeFormat(lang === "uk" ? "uk-UA" : "en-US", {
     timeZone: KYIV_TZ,
     day: "numeric",
     month: "long",
@@ -101,13 +101,14 @@ function formatSignedTemp(tempC: number): string {
   return clean > 0 ? `+${clean}°` : `${clean}°`;
 }
 
-function formatForecastDayLabel(day: ForecastDay, idx: number): string {
-  if (idx === 0) return "Сьогодні";
-  if (idx === 1) return "Завтра";
+function formatForecastDayLabel(day: ForecastDay, idx: number, lang: DashboardLanguage): string {
+  const t = getUiStrings(lang);
+  if (idx === 0) return t.todayLabel;
+  if (idx === 1) return t.tomorrowLabel;
   const m = day.dateIso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
   if (!m) return truncateText(day.dateIso, 10);
   const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
-  const wd = CAP_SHORT_WEEKDAYS[d.getUTCDay()] ?? "";
+  const wd = CAP_SHORT_WEEKDAYS_BY_LANG[lang][d.getUTCDay()] ?? "";
   return `${wd} ${m[3]}.${m[2]}`;
 }
 
@@ -172,39 +173,31 @@ function renderMiniWeatherIcon(cx: number, cy: number, code: number): string {
   </g>`;
 }
 
-function getAqiLabelUk(aqi: number | null): string {
-  if (aqi === null || !Number.isFinite(aqi)) return "Немає даних";
-  if (aqi <= 20) return "Добре";
-  if (aqi <= 40) return "Задовільно";
-  if (aqi <= 60) return "Помірно";
-  if (aqi <= 80) return "Погано";
-  if (aqi <= 100) return "Дуже погано";
-  return "Небезпечно";
-}
-
 function renderForecastCard(
   x: number,
   y: number,
   w: number,
   h: number,
   weather: WeatherStatus,
+  lang: DashboardLanguage,
 ): string {
-  const badge = compactStaleBadge(weather.staleReason) || "3 дні";
+  const t = getUiStrings(lang);
+  const badge = compactStaleBadge(weather.staleReason) || t.forecastBadgeDefault;
   let content = `
     <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="16" fill="#C6C6C6"/>
     <g transform="translate(${x + 27}, ${y + 28})">
       <circle cx="-3" cy="-3" r="4.2" fill="none" stroke="#181818" stroke-width="2"/>
       <path d="M -5.5,7 H 7.5 A 4,4 0 0 0 7.5,-1 A 5.3,5.3 0 0 0 -2.2,-2 A 4,4 0 0 0 -5.5,7 Z" fill="#C6C6C6" stroke="#181818" stroke-width="2" stroke-linejoin="round"/>
     </g>
-    <text x="${x + 48}" y="${y + 36}" font-family="${FONT_STACK}" font-size="22" font-weight="700" fill="#181818">Прогноз</text>
+    <text x="${x + 48}" y="${y + 36}" font-family="${FONT_STACK}" font-size="22" font-weight="700" fill="#181818">${esc(t.forecastTitle)}</text>
     <text x="${x + w - 16}" y="${y + 34}" text-anchor="end" font-family="${FONT_STACK}" font-size="12" font-weight="600" fill="#464646">${esc(truncateText(badge, 15))}</text>
   `;
 
   const days = Array.isArray(weather.daily) ? weather.daily.slice(0, 3) : [];
   if (days.length === 0) {
-    const wrapped = wrapLines(weather.staleReason || "Прогноз тимчасово недоступний", 26, 3);
+    const wrapped = wrapLines(weather.staleReason || t.forecastUnavailable, 26, 3);
     content += `
-      <text x="${x + 16}" y="${y + 84}" font-family="${FONT_STACK}" font-size="14" font-weight="600" fill="#444444">Статус прогнозу:</text>
+      <text x="${x + 16}" y="${y + 84}" font-family="${FONT_STACK}" font-size="14" font-weight="600" fill="#444444">${esc(t.forecastStatusHeader)}</text>
       ${wrapped
         .map(
           (line, idx) =>
@@ -217,7 +210,7 @@ function renderForecastCard(
     const rowStep = h < 252 ? 38 : 44;
     days.forEach((day, idx) => {
       const ry = rowStart + idx * rowStep;
-      const dayLabel = formatForecastDayLabel(day, idx);
+      const dayLabel = formatForecastDayLabel(day, idx, lang);
       const maxStr = formatSignedTemp(day.maxTempC);
       const minStr = formatSignedTemp(day.minTempC);
       const showPrecip = day.precipProbPct !== null && Number.isFinite(day.precipProbPct) && day.precipProbPct >= 10;
@@ -245,14 +238,14 @@ function renderForecastCard(
   const sunsetStr = weather.sunsetHHMM || "--:--";
   const windStr =
     weather.windSpeedMs !== null && weather.windSpeedMs !== undefined && Number.isFinite(weather.windSpeedMs)
-      ? `${weather.windSpeedMs.toFixed(1).replace(".", ",")} м/с`
+      ? t.windSpeed(formatOneDecimalLocalized(weather.windSpeedMs, lang))
       : "--";
 
   content += `
     <line x1="${x + 16}" y1="${footerTop - 4}" x2="${x + w - 16}" y2="${footerTop - 4}" stroke="#A4A4A4" stroke-width="1.2"/>
-    <text x="${x + 16}" y="${footerTop + 18}" font-family="${FONT_STACK}" font-size="14" font-weight="600" fill="#222222">Схід ${esc(sunriseStr)}</text>
-    <text x="${x + w - 16}" y="${footerTop + 18}" text-anchor="end" font-family="${FONT_STACK}" font-size="14" font-weight="600" fill="#222222">Захід ${esc(sunsetStr)}</text>
-    <text x="${x + 16}" y="${footerTop + 44}" font-family="${FONT_STACK}" font-size="14" font-weight="500" fill="#3C3C3C">Вітер</text>
+    <text x="${x + 16}" y="${footerTop + 18}" font-family="${FONT_STACK}" font-size="14" font-weight="600" fill="#222222">${esc(t.sunriseLabel(sunriseStr))}</text>
+    <text x="${x + w - 16}" y="${footerTop + 18}" text-anchor="end" font-family="${FONT_STACK}" font-size="14" font-weight="600" fill="#222222">${esc(t.sunsetLabel(sunsetStr))}</text>
+    <text x="${x + 16}" y="${footerTop + 44}" font-family="${FONT_STACK}" font-size="14" font-weight="500" fill="#3C3C3C">${esc(t.windLabel)}</text>
     <text x="${x + w - 16}" y="${footerTop + 44}" text-anchor="end" font-family="${FONT_STACK}" font-size="15.5" font-weight="700" fill="#161616">${esc(windStr)}</text>
   `;
 
@@ -266,17 +259,19 @@ function renderAirQualityCard(
   h: number,
   airQuality: AirQualityStatus | undefined,
   weather: WeatherStatus,
+  lang: DashboardLanguage,
 ): string {
+  const t = getUiStrings(lang);
   const aqiVal =
     airQuality && airQuality.europeanAqi !== null && Number.isFinite(airQuality.europeanAqi)
       ? Math.round(Math.max(0, airQuality.europeanAqi))
       : null;
   const badge = compactStaleBadge(airQuality?.staleReason) || "EAQI";
-  const aqiStatus = getAqiLabelUk(aqiVal);
+  const aqiStatus = getAqiLabel(aqiVal, lang);
   const aqiSubline =
     aqiVal !== null
-      ? "індекс якості повітря"
-      : truncateText(airQuality?.staleReason || "немає відповіді API", 24);
+      ? t.airQualitySubline
+      : truncateText(airQuality?.staleReason || t.airQualityNoApi, 24);
 
   const scaleX = x + 16;
   const scaleY = y + 109;
@@ -290,11 +285,11 @@ function renderAirQualityCard(
 
   const pm25Str =
     airQuality && airQuality.pm25 !== null && Number.isFinite(airQuality.pm25)
-      ? `${airQuality.pm25.toFixed(1).replace(".", ",")} мкг`
+      ? t.microgramValue(formatOneDecimalLocalized(airQuality.pm25, lang))
       : "--";
   const pm10Str =
     airQuality && airQuality.pm10 !== null && Number.isFinite(airQuality.pm10)
-      ? `${airQuality.pm10.toFixed(1).replace(".", ",")} мкг`
+      ? t.microgramValue(formatOneDecimalLocalized(airQuality.pm10, lang))
       : "--";
   const humidityStr =
     weather.humidityPct !== null && weather.humidityPct !== undefined && Number.isFinite(weather.humidityPct)
@@ -302,7 +297,7 @@ function renderAirQualityCard(
       : "--";
   const pressureStr =
     weather.pressureHpa !== null && weather.pressureHpa !== undefined && Number.isFinite(weather.pressureHpa)
-      ? `${Math.round(weather.pressureHpa * 0.750062)} мм`
+      ? t.pressureValue(Math.round(weather.pressureHpa * 0.750062))
       : "--";
 
   const gridTop = y + h - 108;
@@ -317,7 +312,7 @@ function renderAirQualityCard(
   const renderTile = (tx: number, ty: number, label: string, value: string): string => `
     <rect x="${tx}" y="${ty}" width="${tileW}" height="${tileH}" rx="10" fill="#D8D8D8"/>
     <text x="${tx + 10}" y="${ty + 16}" font-family="${FONT_STACK}" font-size="11.5" font-weight="600" fill="#464646">${esc(label)}</text>
-    <text x="${tx + 10}" y="${ty + 36}" font-family="${FONT_STACK}" font-size="16.5" font-weight="700" fill="#141414">${esc(value)}</text>
+    <text x="${tx + 10}" y="${ty + 36}" font-family="${FONT_STACK}" font-size="${value.length > 8 ? 15 : 16.5}" font-weight="700" fill="#141414">${esc(value)}</text>
   `;
 
   return `
@@ -327,7 +322,7 @@ function renderAirQualityCard(
       <path d="M -9,1 H 8 A 3,3 0 1 0 8,-5" fill="none" stroke="#181818" stroke-width="2" stroke-linecap="round"/>
       <path d="M -9,6 H 4 A 2.6,2.6 0 1 1 4,11.2" fill="none" stroke="#181818" stroke-width="2" stroke-linecap="round"/>
     </g>
-    <text x="${x + 48}" y="${y + 36}" font-family="${FONT_STACK}" font-size="22" font-weight="700" fill="#181818">Повітря</text>
+    <text x="${x + 48}" y="${y + 36}" font-family="${FONT_STACK}" font-size="22" font-weight="700" fill="#181818">${esc(t.airQualityTitle)}</text>
     <text x="${x + w - 16}" y="${y + 34}" text-anchor="end" font-family="${FONT_STACK}" font-size="12" font-weight="600" fill="#464646">${esc(truncateText(badge, 15))}</text>
 
     <text x="${x + 16}" y="${y + 92}" font-family="${FONT_STACK}" font-size="40" font-weight="800" fill="#141414">${aqiVal !== null ? String(aqiVal) : "--"}</text>
@@ -355,8 +350,8 @@ function renderAirQualityCard(
 
     ${renderTile(col1X, row1Y, "PM2.5", pm25Str)}
     ${renderTile(col2X, row1Y, "PM10", pm10Str)}
-    ${renderTile(col1X, row2Y, "Вологість", humidityStr)}
-    ${renderTile(col2X, row2Y, "Тиск", pressureStr)}
+    ${renderTile(col1X, row2Y, t.humidityLabel, humidityStr)}
+    ${renderTile(col2X, row2Y, t.pressureLabel, pressureStr)}
   `;
 }
 
@@ -364,13 +359,15 @@ function formatResetSubtitle(
   win: QuotaWindow,
   clampedPct: number,
   now: Date,
+  lang: DashboardLanguage,
 ): {
   subtitle: string;
   elapsedPct: number | null;
 } {
+  const t = getUiStrings(lang);
   if (!win.resetsAtIso || !Number.isFinite(win.windowMinutes) || win.windowMinutes <= 0) {
     return {
-      subtitle: "час скидання невідомий",
+      subtitle: t.quotaResetUnknown,
       elapsedPct: null,
     };
   }
@@ -378,7 +375,7 @@ function formatResetSubtitle(
   const resetDate = new Date(win.resetsAtIso);
   if (!Number.isFinite(resetDate.getTime())) {
     return {
-      subtitle: "час скидання невідомий",
+      subtitle: t.quotaResetUnknown,
       elapsedPct: null,
     };
   }
@@ -386,7 +383,7 @@ function formatResetSubtitle(
   const remainingMin = (resetDate.getTime() - now.getTime()) / 60000;
   if (remainingMin <= 0) {
     return {
-      subtitle: "скинуто · очікує оновлення",
+      subtitle: t.quotaResetAwaiting,
       elapsedPct: null,
     };
   }
@@ -397,20 +394,20 @@ function formatResetSubtitle(
   );
   const delta = Math.round(elapsedPct - clampedPct);
 
-  const hm = new Intl.DateTimeFormat("uk-UA", {
+  const hm = new Intl.DateTimeFormat("en-GB", {
     timeZone: KYIV_TZ,
     hour: "2-digit",
     minute: "2-digit",
     hour12: false,
   }).format(resetDate);
 
-  let resetLabel = `до ${hm}`;
+  let resetLabel = t.quotaUntil(hm);
   if (win.windowMinutes > 1440) {
-    const wd = SHORT_WEEKDAYS[getKyivClock(resetDate).weekdayIdx];
-    resetLabel = `до ${wd} ${hm}`;
+    const wd = SHORT_WEEKDAYS_BY_LANG[lang][getKyivClock(resetDate).weekdayIdx] ?? "";
+    resetLabel = t.quotaUntilWeekday(wd, hm);
   }
 
-  const paceText = delta >= 0 ? `запас ${delta}%` : `перебір ${Math.abs(delta)}%`;
+  const paceText = delta >= 0 ? t.quotaPaceSpare(delta) : t.quotaPaceOver(Math.abs(delta));
   return {
     subtitle: `${resetLabel} · ${paceText}`,
     elapsedPct,
@@ -424,7 +421,9 @@ function renderQuotaCard(
   h: number,
   quota: ProviderQuota,
   now: Date,
+  lang: DashboardLanguage,
 ): string {
+  const t = getUiStrings(lang);
   const iconSvg =
     quota.icon === "claude"
       ? `<g transform="translate(${x + 26}, ${y + 30})">
@@ -458,10 +457,10 @@ function renderQuotaCard(
   }
 
   if (quota.windows.length === 0) {
-    const rawReason = quota.staleReason || "немає активних даних";
+    const rawReason = quota.staleReason || t.quotaNoActiveData;
     const wrapped = wrapLines(rawReason, 26, 3);
     content += `
-      <text x="${x + 16}" y="${y + 88}" font-family="${FONT_STACK}" font-size="14" font-weight="600" fill="#444444">Статус джерела:</text>
+      <text x="${x + 16}" y="${y + 88}" font-family="${FONT_STACK}" font-size="14" font-weight="600" fill="#444444">${esc(t.quotaSourceStatus)}</text>
       ${wrapped
         .map(
           (line, idx) =>
@@ -481,7 +480,7 @@ function renderQuotaCard(
     const blockY = y + 72 + idx * rowStep;
     const rawPct = Number.isFinite(win.usedPct) ? win.usedPct : 0;
     const clampedPct = Math.round(Math.max(0, Math.min(100, rawPct)));
-    const { subtitle, elapsedPct } = formatResetSubtitle(win, clampedPct, now);
+    const { subtitle, elapsedPct } = formatResetSubtitle(win, clampedPct, now, lang);
     const innerMaxW = barW - 8;
     const fillW = clampedPct === 0 ? 0 : Math.max(10, Math.round((clampedPct / 100) * innerMaxW));
     const tickSvg =
@@ -508,29 +507,24 @@ function renderQuotaCard(
   return content;
 }
 
-function formatShortRegionLabel(regionName: string): string {
-  return regionName
-    .trim()
-    .replace(/^м\.\s*/i, "")
-    .replace(/\s+область$/i, " обл.");
-}
-
 function renderSecondaryAlertPill(
   alert: DashboardData["alert"],
   x: number,
   y: number,
   w: number,
   h: number,
+  lang: DashboardLanguage,
 ): string {
+  const t = getUiStrings(lang);
   const cx = x + w / 2;
-  const label = truncateText(formatShortRegionLabel(alert.regionName), 14);
+  const label = truncateText(formatRegionDisplayName(alert.regionName, lang, true), 14);
   const staleBadge = compactStaleBadge(alert.staleReason);
 
   if (alert.active === true) {
-    const title = truncateText(`${label.toUpperCase()} · ТРИВОГА`, 18);
+    const title = truncateText(t.secondaryAlertActiveTitle(label.toUpperCase()), 18);
     const subParts: string[] = [];
-    if (alert.sinceText) subParts.push(`з ${alert.sinceText}`);
-    else subParts.push("повітряна тривога");
+    if (alert.sinceText) subParts.push(t.alertSince(alert.sinceText));
+    else subParts.push(t.secondaryAlertActiveFallback);
     if (staleBadge) subParts.push(staleBadge);
     return `
       <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="14" fill="#1F1F1F"/>
@@ -543,7 +537,7 @@ function renderSecondaryAlertPill(
     return `
       <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="14" fill="#E6E6E6" stroke="#303030" stroke-width="1.8" stroke-dasharray="6 4"/>
       <text x="${cx}" y="${y + 24}" text-anchor="middle" font-family="${FONT_STACK}" font-size="14" font-weight="700" fill="#1E1E1E">${esc(label)}</text>
-      <text x="${cx}" y="${y + 42}" text-anchor="middle" font-family="${FONT_STACK}" font-size="11.5" font-weight="500" fill="#444444">невідомо</text>
+      <text x="${cx}" y="${y + 42}" text-anchor="middle" font-family="${FONT_STACK}" font-size="11.5" font-weight="500" fill="#444444">${esc(t.secondaryAlertUnknown)}</text>
     `;
   }
 
@@ -558,14 +552,16 @@ function renderSecondaryAlertPill(
   return `
     <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="14" fill="#CBCBCB" stroke="#9A9A9A" stroke-width="1.4"/>
     <text x="${cx}" y="${y + 24}" text-anchor="middle" font-family="${FONT_STACK}" font-size="14.5" font-weight="700" fill="#222222">${esc(label)}</text>
-    <text x="${cx}" y="${y + 42}" text-anchor="middle" font-family="${FONT_STACK}" font-size="11.5" font-weight="500" fill="#464646">тривоги немає</text>
+    <text x="${cx}" y="${y + 42}" text-anchor="middle" font-family="${FONT_STACK}" font-size="11.5" font-weight="500" fill="#464646">${esc(t.secondaryAlertClear)}</text>
   `;
 }
 
 function renderAlertBanner(
   alert: DashboardData["alert"],
-  secondaryAlert?: DashboardData["secondaryAlert"],
+  secondaryAlert: DashboardData["secondaryAlert"],
+  lang: DashboardLanguage,
 ): string {
+  const t = getUiStrings(lang);
   const staleBadge = compactStaleBadge(alert.staleReason);
   const y = 220;
   const h = 54;
@@ -573,50 +569,51 @@ function renderAlertBanner(
   const x = 18;
   const w = hasSecondary ? 374 : 564;
   const cx = x + w / 2;
-  const shortPrimary = formatShortRegionLabel(alert.regionName);
+  const fullPrimary = formatRegionDisplayName(alert.regionName, lang, false);
+  const shortPrimary = formatRegionDisplayName(alert.regionName, lang, true);
   const maxSubChars = hasSecondary ? 38 : 56;
 
   let primarySvg = "";
   if (alert.active === true) {
-    const subParts = [hasSecondary ? shortPrimary : alert.regionName];
-    if (alert.sinceText) subParts.push(`з ${alert.sinceText}`);
+    const subParts = [hasSecondary ? shortPrimary : fullPrimary];
+    if (alert.sinceText) subParts.push(t.alertSince(alert.sinceText));
     if (staleBadge) subParts.push(staleBadge);
     const subline = truncateText(subParts.join(" · "), maxSubChars);
     primarySvg = `
       <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="14" fill="#141414"/>
-      <text x="${cx}" y="${y + 25}" text-anchor="middle" font-family="${FONT_STACK}" font-size="${hasSecondary ? 19.5 : 20.5}" font-weight="800" fill="#FFFFFF">ПОВІТРЯНА ТРИВОГА</text>
+      <text x="${cx}" y="${y + 25}" text-anchor="middle" font-family="${FONT_STACK}" font-size="${hasSecondary ? 19.5 : 20.5}" font-weight="800" fill="#FFFFFF">${esc(t.alertActiveTitle)}</text>
       <text x="${cx}" y="${y + 44}" text-anchor="middle" font-family="${FONT_STACK}" font-size="12.5" font-weight="500" fill="#E0E0E0">${esc(subline)}</text>
     `;
   } else if (alert.active === null) {
     const reasonLine = truncateText(
       alert.staleReason
-        ? `${hasSecondary ? shortPrimary : alert.regionName} · ${alert.staleReason}`
+        ? `${hasSecondary ? shortPrimary : fullPrimary} · ${alert.staleReason}`
         : hasSecondary
           ? shortPrimary
-          : alert.regionName,
+          : fullPrimary,
       maxSubChars,
     );
     primarySvg = `
       <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="14" fill="#E6E6E6" stroke="#141414" stroke-width="2.5" stroke-dasharray="8 5"/>
-      <text x="${cx}" y="${y + 25}" text-anchor="middle" font-family="${FONT_STACK}" font-size="${hasSecondary ? 16.5 : 18.5}" font-weight="700" fill="#141414">СТАТУС ТРИВОГИ НЕВІДОМИЙ</text>
+      <text x="${cx}" y="${y + 25}" text-anchor="middle" font-family="${FONT_STACK}" font-size="${hasSecondary ? 16.5 : 18.5}" font-weight="700" fill="#141414">${esc(t.alertUnknownTitle)}</text>
       <text x="${cx}" y="${y + 44}" text-anchor="middle" font-family="${FONT_STACK}" font-size="12" font-weight="500" fill="#383838">${esc(reasonLine)}</text>
     `;
   } else if (staleBadge) {
     primarySvg = `
       <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="14" fill="#C6C6C6" stroke="#303030" stroke-width="2" stroke-dasharray="6 4"/>
-      <text x="${cx}" y="${y + 25}" text-anchor="middle" font-family="${FONT_STACK}" font-size="19" font-weight="700" fill="#1C1C1C">Тривоги немає</text>
-      <text x="${cx}" y="${y + 44}" text-anchor="middle" font-family="${FONT_STACK}" font-size="12" font-weight="500" fill="#383838">${esc(truncateText(`${hasSecondary ? shortPrimary : alert.regionName} · ${staleBadge}`, maxSubChars))}</text>
+      <text x="${cx}" y="${y + 25}" text-anchor="middle" font-family="${FONT_STACK}" font-size="19" font-weight="700" fill="#1C1C1C">${esc(t.alertClearTitle)}</text>
+      <text x="${cx}" y="${y + 44}" text-anchor="middle" font-family="${FONT_STACK}" font-size="12" font-weight="500" fill="#383838">${esc(truncateText(`${hasSecondary ? shortPrimary : fullPrimary} · ${staleBadge}`, maxSubChars))}</text>
     `;
   } else if (hasSecondary) {
     primarySvg = `
       <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="14" fill="#B5B5B5"/>
-      <text x="${cx}" y="${y + 25}" text-anchor="middle" font-family="${FONT_STACK}" font-size="20" font-weight="700" fill="#181818">Тривоги немає</text>
+      <text x="${cx}" y="${y + 25}" text-anchor="middle" font-family="${FONT_STACK}" font-size="20" font-weight="700" fill="#181818">${esc(t.alertClearTitle)}</text>
       <text x="${cx}" y="${y + 44}" text-anchor="middle" font-family="${FONT_STACK}" font-size="12.5" font-weight="500" fill="#383838">${esc(truncateText(shortPrimary, maxSubChars))}</text>
     `;
   } else {
     primarySvg = `
       <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="14" fill="#B5B5B5"/>
-      <text x="${cx}" y="${y + 35}" text-anchor="middle" font-family="${FONT_STACK}" font-size="22.5" font-weight="700" fill="#1E1E1E">Тривоги немає</text>
+      <text x="${cx}" y="${y + 35}" text-anchor="middle" font-family="${FONT_STACK}" font-size="22.5" font-weight="700" fill="#1E1E1E">${esc(t.alertClearTitle)}</text>
     `;
   }
 
@@ -624,7 +621,7 @@ function renderAlertBanner(
     return primarySvg;
   }
 
-  return `${primarySvg}\n${renderSecondaryAlertPill(secondaryAlert, 402, y, 180, h)}`;
+  return `${primarySvg}\n${renderSecondaryAlertPill(secondaryAlert, 402, y, 180, h, lang)}`;
 }
 
 function renderSlotsBar(
@@ -670,6 +667,9 @@ export function buildDashboardSvg(
   targetWidth = 600,
   targetHeight = 800,
 ): string {
+  const lang = data.language ?? resolveDashboardLanguage();
+  const t = getUiStrings(lang);
+
   const safeW = Number.isFinite(targetWidth) && targetWidth > 0 ? targetWidth : 600;
   const safeH = Number.isFinite(targetHeight) && targetHeight > 0 ? targetHeight : 800;
   // Exact (non-rounded) virtual height avoids 1px blur during resvg -> sharp scaling on 758x1024 / 1072x1448 / 1264x1680
@@ -678,7 +678,7 @@ export function buildDashboardSvg(
   const bottomCardH = Number((virtualHeight - bottomCardY - 16).toFixed(2));
 
   const timeStr = formatHeaderTime(data.now);
-  const dateStr = formatHeaderDate(data.now);
+  const dateStr = formatHeaderDate(data.now, lang);
 
   const hasValidTemp = data.weather.tempC !== null && Number.isFinite(data.weather.tempC);
   const cleanTemp = hasValidTemp ? (Math.round(data.weather.tempC as number) || 0) : null;
@@ -694,7 +694,7 @@ export function buildDashboardSvg(
     cleanTemp !== null && weatherStale
       ? weatherStale
       : cleanTemp !== null && cleanApparent !== null && cleanApparent !== cleanTemp
-        ? `відчувається ${formatSignedTemp(cleanApparent)}`
+        ? t.feelsLike(formatSignedTemp(cleanApparent))
         : "";
 
   const batPct =
@@ -721,10 +721,10 @@ export function buildDashboardSvg(
             : ""
         }`
       : `
-        <text x="560" y="158" text-anchor="end" font-family="${FONT_STACK}" font-size="18.5" font-weight="600" fill="#CFCFCF">USB живлення</text>`;
+        <text x="560" y="158" text-anchor="end" font-family="${FONT_STACK}" font-size="18.5" font-weight="600" fill="#CFCFCF">${esc(t.usbPower)}</text>`;
 
   const holidaysLabel = truncateText(
-    data.holidaysText || "Спокійного та продуктивного дня",
+    data.holidaysText || t.defaultDayBanner,
     68,
   );
   const holidaysFontSize =
@@ -744,12 +744,12 @@ export function buildDashboardSvg(
   const outageStatusFontSize =
     outageStatusLabel.length > 22 ? 17 : outageStatusLabel.length > 17 ? 19 : 21.5;
   const todayHoursLabel = !data.outages.loadFailed
-    ? `Сьогодні · ${formatOutageHoursSummary(data.outages.halfHours)}`
+    ? `${t.todayLabel} · ${formatOutageHoursSummary(data.outages.halfHours, lang)}`
     : "";
 
   let outageTimelineSvg = "";
   if (data.outages.loadFailed) {
-    const errDetail = truncateText(data.outages.staleReason || "немає відповіді від джерела", 52);
+    const errDetail = truncateText(data.outages.staleReason || t.outageNoResponse, 52);
     outageTimelineSvg = `
       <rect x="${barX}" y="${barY}" width="${barW}" height="${barH}" rx="7" fill="#E4E4E4" stroke="#1E1E1E" stroke-width="2" stroke-dasharray="7 4"/>
       <text x="300" y="${barY + 22}" text-anchor="middle" font-family="${FONT_STACK}" font-size="13.5" font-weight="600" fill="#1E1E1E">${esc(errDetail)}</text>
@@ -764,13 +764,13 @@ export function buildDashboardSvg(
   const tomorrow = data.outages.tomorrow;
   const tomorrowBarY = 456;
   const tomorrowBarH = 24;
-  const tomorrowTitle = tomorrow ? `Завтра · ${tomorrow.dateLabel}` : "Завтра";
-  const tomorrowStatus = tomorrow ? truncateText(tomorrow.statusText, 36) : "графік ще не опубліковано";
+  const tomorrowTitle = tomorrow ? t.tomorrowWithDate(tomorrow.dateLabel) : t.tomorrowLabel;
+  const tomorrowStatus = tomorrow ? truncateText(tomorrow.statusText, 36) : t.tomorrowNotPublished;
   const tomorrowBarSvg = tomorrow
     ? renderSlotsBar(tomorrow.halfHours, barX, tomorrowBarY, barW, tomorrowBarH, "outageTomorrowClip", 6, 1.5)
     : `
       <rect x="${barX}" y="${tomorrowBarY}" width="${barW}" height="${tomorrowBarH}" rx="6" fill="#DCDCDC" stroke="#555555" stroke-width="1.4" stroke-dasharray="6 4"/>
-      <text x="300" y="${tomorrowBarY + 16}" text-anchor="middle" font-family="${FONT_STACK}" font-size="12" font-weight="500" fill="#464646">Очікуємо графік від обленерго</text>
+      <text x="300" y="${tomorrowBarY + 16}" text-anchor="middle" font-family="${FONT_STACK}" font-size="12" font-weight="500" fill="#464646">${esc(t.tomorrowWaitingGrid)}</text>
     `;
 
   const useQuotas =
@@ -783,12 +783,12 @@ export function buildDashboardSvg(
   const bottomCardsSvg =
     useQuotas && data.leftQuota && data.rightQuota
       ? `
-        ${renderQuotaCard(18, bottomCardY, 274, bottomCardH, data.leftQuota, data.now)}
-        ${renderQuotaCard(308, bottomCardY, 274, bottomCardH, data.rightQuota, data.now)}
+        ${renderQuotaCard(18, bottomCardY, 274, bottomCardH, data.leftQuota, data.now, lang)}
+        ${renderQuotaCard(308, bottomCardY, 274, bottomCardH, data.rightQuota, data.now, lang)}
       `
       : `
-        ${renderForecastCard(18, bottomCardY, 274, bottomCardH, data.weather)}
-        ${renderAirQualityCard(308, bottomCardY, 274, bottomCardH, data.airQuality, data.weather)}
+        ${renderForecastCard(18, bottomCardY, 274, bottomCardH, data.weather, lang)}
+        ${renderAirQualityCard(308, bottomCardY, 274, bottomCardH, data.airQuality, data.weather, lang)}
       `;
 
   const refreshBadgeSvg = (() => {
@@ -797,9 +797,9 @@ export function buildDashboardSvg(
     const mins = Math.max(1, Math.round(sec / 60));
     const label = mins >= 60 && mins % 60 === 0
       ? mins === 60
-        ? "оновлення щогодини"
-        : `оновлення кожні ${mins / 60} год`
-      : `оновлення кожні ${mins} хв`;
+        ? t.refreshHourly
+        : t.refreshEveryHours(mins / 60)
+      : t.refreshEveryMinutes(mins);
     const pillW = Math.min(260, Math.max(144, Math.round(label.length * 7.8 + 36)));
     return `
       <rect x="38" y="113" width="${pillW}" height="21" rx="10.5" fill="#323232" stroke="#585858" stroke-width="1"/>
@@ -810,6 +810,9 @@ export function buildDashboardSvg(
       <text x="60" y="127.5" font-family="${FONT_STACK}" font-size="11.5" font-weight="600" fill="#DCDCDC">${esc(label)}</text>
     `;
   })();
+
+  const legendX2 = lang === "uk" ? 150 : 126;
+  const legendX3 = lang === "uk" ? 316 : 254;
 
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 ${virtualHeight}" width="600" height="${virtualHeight}">
     <rect x="0" y="0" width="600" height="${virtualHeight}" fill="#DCDCDC"/>
@@ -834,11 +837,11 @@ export function buildDashboardSvg(
     <text x="300" y="206" text-anchor="middle" font-family="${FONT_STACK}" font-size="${holidaysFontSize}" font-weight="600" fill="#363636">${esc(holidaysLabel)}</text>
 
     <!-- 3. Air-raid alert banner -->
-    ${renderAlertBanner(data.alert, data.secondaryAlert)}
+    ${renderAlertBanner(data.alert, data.secondaryAlert, lang)}
 
     <!-- 4. Power outage schedule card (Today + Tomorrow + hours summary) -->
     <rect x="18" y="288" width="564" height="226" rx="16" fill="#C6C6C6"/>
-    <text x="36" y="320" font-family="${FONT_STACK}" font-size="22" font-weight="700" fill="#181818">Черга ${esc(truncateText(data.outages.queue, 8))}</text>
+    <text x="36" y="320" font-family="${FONT_STACK}" font-size="22" font-weight="700" fill="#181818">${esc(t.queueLabel(truncateText(data.outages.queue, 8)))}</text>
     <text x="564" y="320" text-anchor="end" font-family="${FONT_STACK}" font-size="${outageStatusFontSize}" font-weight="700" fill="#262626">${esc(outageStatusLabel)}</text>
 
     ${
@@ -868,11 +871,11 @@ export function buildDashboardSvg(
 
     <!-- Schedule legend -->
     <rect x="36" y="492" width="10" height="10" rx="2" fill="#1A1A1A"/>
-    <text x="51" y="501" font-family="${FONT_STACK}" font-size="11.5" font-weight="500" fill="#3C3C3C">немає світла</text>
-    <rect x="150" y="492" width="10" height="10" rx="2" fill="#8E8E8E"/>
-    <text x="165" y="501" font-family="${FONT_STACK}" font-size="11.5" font-weight="500" fill="#3C3C3C">можливе відключення</text>
-    <rect x="316" y="492" width="10" height="10" rx="2" fill="#E8E8E8" stroke="#303030" stroke-width="1"/>
-    <text x="331" y="501" font-family="${FONT_STACK}" font-size="11.5" font-weight="500" fill="#3C3C3C">є світло</text>
+    <text x="51" y="501" font-family="${FONT_STACK}" font-size="11.5" font-weight="500" fill="#3C3C3C">${esc(t.legendNoPower)}</text>
+    <rect x="${legendX2}" y="492" width="10" height="10" rx="2" fill="#8E8E8E"/>
+    <text x="${legendX2 + 15}" y="501" font-family="${FONT_STACK}" font-size="11.5" font-weight="500" fill="#3C3C3C">${esc(t.legendPossibleOutage)}</text>
+    <rect x="${legendX3}" y="492" width="10" height="10" rx="2" fill="#E8E8E8" stroke="#303030" stroke-width="1"/>
+    <text x="${legendX3 + 15}" y="501" font-family="${FONT_STACK}" font-size="11.5" font-weight="500" fill="#3C3C3C">${esc(t.legendPowerOn)}</text>
 
     <!-- 5. Two bottom cards -->
     ${bottomCardsSvg}

@@ -5,12 +5,18 @@ import {
   computeOutageSummary,
   computePowerHours,
   formatOutageHoursSummary,
+  getHolidaysForDate,
   getKyivDateOffset,
   parseAntigravityUsage,
   parseOeIfIntervals,
   parseRetryAfterSec,
   resetCollectorsStateForTests,
 } from "./collectors";
+import {
+  formatRegionDisplayName,
+  resolveDashboardLanguage,
+  resolveUbillingRegionKey,
+} from "./i18n";
 import { buildDashboardSvg, renderKindlePng } from "./renderer";
 import { handleRequest } from "./server";
 import type { DashboardData, SlotState } from "./types";
@@ -19,6 +25,7 @@ function makeSampleData(overrides: Partial<DashboardData> = {}): DashboardData {
   const now = new Date("2026-10-01T10:15:00+03:00");
   return {
     now,
+    language: "uk",
     batteryPct: 84,
     charging: true,
     holidaysText: "День захисників і захисниць України · День українського козацтва",
@@ -208,14 +215,16 @@ describe("Collectors: interval parsing, outage summaries & Retry-After", () => {
     expect(midnightSlots[47]).toBe("off");
   });
 
-  test("computeOutageSummary never reports 'без відключень' when maybe slots exist", () => {
+  test("computeOutageSummary never reports no-outages when maybe slots exist (en default & uk)", () => {
     const now = new Date("2026-10-01T10:15:00+03:00"); // slot 20
     const allMaybe: SlotState[] = Array(48).fill("maybe");
-    expect(computeOutageSummary(allMaybe, now)).toBe("можливе відключення");
+    expect(computeOutageSummary(allMaybe, now)).toBe("possible outage");
+    expect(computeOutageSummary(allMaybe, now, "uk")).toBe("можливе відключення");
 
     const laterMaybe: SlotState[] = Array(48).fill("on");
     laterMaybe[30] = "maybe";
-    expect(computeOutageSummary(laterMaybe, now)).toBe("можливі відключення");
+    expect(computeOutageSummary(laterMaybe, now)).toBe("possible outages");
+    expect(computeOutageSummary(laterMaybe, now, "uk")).toBe("можливі відключення");
   });
 
   test("parseRetryAfterSec parses numeric and HTTP-date values within bounds", () => {
@@ -388,13 +397,13 @@ describe("Gemini (Antigravity /usage): JSON & TSV parser + sparkle icon", () => 
     const windows = parseAntigravityUsage(jsonPayload);
     expect(windows).toHaveLength(2);
     expect(windows[0]).toEqual({
-      label: "5 год",
+      label: "5h",
       usedPct: 19,
       resetsAtIso: "2026-11-28T23:00:00Z",
       windowMinutes: 300,
     });
     expect(windows[1]).toEqual({
-      label: "тиждень",
+      label: "weekly",
       usedPct: 100,
       resetsAtIso: "2026-12-03T10:00:00Z",
       windowMinutes: 10080,
@@ -409,7 +418,7 @@ describe("Gemini (Antigravity /usage): JSON & TSV parser + sparkle icon", () => 
       "Gemini 4 Argon\tGemini 4 Argon Weekly Limit\t50%\t2026-12-05T05:16:42Z",
     ].join("\n");
 
-    const windows = parseAntigravityUsage(tsv);
+    const windows = parseAntigravityUsage(tsv, "uk");
     expect(windows).toHaveLength(2);
     expect(windows[0].label).toBe("5 год");
     expect(windows[0].usedPct).toBe(19);
@@ -432,10 +441,12 @@ describe("Autonomous widgets: Forecast 3d, Air Quality & Tomorrow Outages", () =
     const slots: SlotState[] = Array(48).fill("on");
     for (let i = 0; i < 15; i++) slots[i] = "off"; // 7.5 h without power, 16.5 h with power
     expect(computePowerHours(slots)).toEqual({ onHours: 16.5, offHours: 7.5, maybeHours: 0 });
-    expect(formatOutageHoursSummary(slots)).toBe("світло 16,5 год · без 7,5 год");
+    expect(formatOutageHoursSummary(slots)).toBe("power 16.5h · off 7.5h");
+    expect(formatOutageHoursSummary(slots, "uk")).toBe("світло 16,5 год · без 7,5 год");
 
     const allOn: SlotState[] = Array(48).fill("on");
-    expect(formatOutageHoursSummary(allOn)).toBe("24 год зі світлом");
+    expect(formatOutageHoursSummary(allOn)).toBe("24h with power");
+    expect(formatOutageHoursSummary(allOn, "uk")).toBe("24 год зі світлом");
   });
 
   test("getKyivDateOffset handles month and year rollovers cleanly", () => {
@@ -479,7 +490,7 @@ describe("Autonomous widgets: Forecast 3d, Air Quality & Tomorrow Outages", () =
         tomorrow: {
           dateLabel: "29.11",
           halfHours: tomorrowSlots,
-          statusText: formatOutageHoursSummary(tomorrowSlots),
+          statusText: formatOutageHoursSummary(tomorrowSlots, "uk"),
         },
         loadFailed: false,
       },
@@ -623,5 +634,126 @@ describe("Autonomous widgets: Forecast 3d, Air Quality & Tomorrow Outages", () =
       1448,
     );
     expect(chargingSvg).not.toContain("оновлення кожні");
+  });
+});
+
+describe("Internationalization: English default & Ukrainian mode", () => {
+  test("resolveDashboardLanguage defaults to English and parses english/ukrainian/en/uk", () => {
+    const prev = process.env.DASHBOARD_LANGUAGE;
+    delete process.env.DASHBOARD_LANGUAGE;
+    try {
+      expect(resolveDashboardLanguage()).toBe("en");
+      expect(resolveDashboardLanguage("english")).toBe("en");
+      expect(resolveDashboardLanguage("EN")).toBe("en");
+      expect(resolveDashboardLanguage("ukrainian")).toBe("uk");
+      expect(resolveDashboardLanguage("uk")).toBe("uk");
+      expect(resolveDashboardLanguage("UA")).toBe("uk");
+
+      process.env.DASHBOARD_LANGUAGE = "ukrainian";
+      expect(resolveDashboardLanguage()).toBe("uk");
+      process.env.DASHBOARD_LANGUAGE = "english";
+      expect(resolveDashboardLanguage()).toBe("en");
+    } finally {
+      if (prev === undefined) delete process.env.DASHBOARD_LANGUAGE;
+      else process.env.DASHBOARD_LANGUAGE = prev;
+    }
+  });
+
+  test("maps English and Ukrainian region names for ubilling and display", () => {
+    expect(resolveUbillingRegionKey("Kyiv")).toBe("м. Київ");
+    expect(resolveUbillingRegionKey("Lviv Oblast")).toBe("Львівська область");
+    expect(resolveUbillingRegionKey("Ivano-Frankivsk")).toBe("Івано-Франківська область");
+
+    expect(formatRegionDisplayName("м. Київ", "en", false)).toBe("Kyiv");
+    expect(formatRegionDisplayName("Львівська область", "en", true)).toBe("Lviv");
+    expect(formatRegionDisplayName("Івано-Франківська область", "uk", true)).toBe(
+      "Івано-Франківська обл.",
+    );
+  });
+
+  test("renders full English dashboard by default when language is omitted", () => {
+    const prev = process.env.DASHBOARD_LANGUAGE;
+    delete process.env.DASHBOARD_LANGUAGE;
+    try {
+      const now = new Date("2026-12-06T10:15:00+02:00");
+      const tomorrowSlots: SlotState[] = Array.from({ length: 48 }, (_, i): SlotState =>
+        i >= 16 && i < 24 ? "off" : "on",
+      );
+      const svg = buildDashboardSvg(
+        {
+          now,
+          batteryPct: 74,
+          charging: false,
+          refreshIntervalSec: 300,
+          holidaysText: getHolidaysForDate(now),
+          weather: {
+            tempC: 3,
+            apparentTempC: -1,
+            humidityPct: 72,
+            pressureHpa: 1018,
+            windSpeedMs: 4.2,
+            sunriseHHMM: "07:45",
+            sunsetHHMM: "15:54",
+            description: "partly cloudy",
+            daily: [
+              { dateIso: "2026-12-06", minTempC: -1, maxTempC: 4, weatherCode: 2, precipProbPct: 20 },
+              { dateIso: "2026-12-07", minTempC: -2, maxTempC: 3, weatherCode: 3, precipProbPct: 10 },
+              { dateIso: "2026-12-08", minTempC: -4, maxTempC: 1, weatherCode: 71, precipProbPct: 60 },
+            ],
+          },
+          airQuality: { europeanAqi: 18, pm25: 5.4, pm10: 10.2 },
+          alert: { active: false, regionName: "м. Київ" },
+          secondaryAlert: { active: false, regionName: "Львівська область" },
+          outages: {
+            queue: "1.1",
+            halfHours: Array.from({ length: 48 }, (_, i): SlotState => (i >= 24 && i < 32 ? "off" : "on")),
+            statusText: computeOutageSummary(
+              Array.from({ length: 48 }, (_, i): SlotState => (i >= 24 && i < 32 ? "off" : "on")),
+              now,
+            ),
+            tomorrow: {
+              dateLabel: "07.12",
+              halfHours: tomorrowSlots,
+              statusText: formatOutageHoursSummary(tomorrowSlots),
+            },
+            loadFailed: false,
+          },
+          bottomMode: "environment",
+        },
+        1072,
+        1448,
+      );
+
+      expect(svg).toContain("Armed Forces Day of Ukraine");
+      expect(svg).toContain("updates every 5 min");
+      expect(svg).toContain("feels like -1°");
+      expect(svg).toContain("No air raid alert");
+      expect(svg).toContain("Kyiv");
+      expect(svg).toContain("Lviv");
+      expect(svg).toContain("no alert");
+      expect(svg).toContain("Queue 1.1");
+      expect(svg).toContain("power off at 12:00");
+      expect(svg).toContain("Today · power 20h · off 4h");
+      expect(svg).toContain("Tomorrow · 07.12");
+      expect(svg).toContain("no power");
+      expect(svg).toContain("possible outage");
+      expect(svg).toContain("power on");
+      expect(svg).toContain("Forecast");
+      expect(svg).toContain("3 days");
+      expect(svg).toContain("Sunrise 07:45");
+      expect(svg).toContain("Sunset 15:54");
+      expect(svg).toContain("4.2 m/s");
+      expect(svg).toContain("Air Quality");
+      expect(svg).toContain("Good");
+      expect(svg).toContain("5.4 µg");
+      expect(svg).toContain("764 mmHg");
+      expect(svg).toContain("Humidity");
+      expect(svg).toContain("Pressure");
+      // Ensure zero Cyrillic characters leak into English UI
+      expect(svg).not.toMatch(/[А-Яа-яЇїІіЄєҐґ]/);
+    } finally {
+      if (prev === undefined) delete process.env.DASHBOARD_LANGUAGE;
+      else process.env.DASHBOARD_LANGUAGE = prev;
+    }
   });
 });

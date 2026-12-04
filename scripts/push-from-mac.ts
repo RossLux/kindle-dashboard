@@ -1,8 +1,10 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { getUiStrings, resolveDashboardLanguage } from "../src/i18n";
 import type { ProviderQuota, QuotaWindow } from "../src/types";
 
+const UI = getUiStrings(resolveDashboardLanguage());
 const DASH_SERVER_URL = (process.env.DASH_SERVER_URL || "https://your-server.example.com").replace(
   /\/+$/,
   "",
@@ -161,7 +163,7 @@ async function pollClaude(state: LocalState): Promise<ProviderQuota | undefined>
     }
     if (res.status === 401 || res.status === 403) {
       state.claudeBackoffUntilMs = Date.now() + 10 * 60_000;
-      throw new Error(`Anthropic HTTP ${res.status} (оновіть сесію Claude Code)`);
+      throw new Error(`Anthropic HTTP ${res.status} (refresh Claude Code session)`);
     }
     if (!res.ok) throw new Error(`Anthropic HTTP ${res.status}`);
 
@@ -173,7 +175,7 @@ async function pollClaude(state: LocalState): Promise<ProviderQuota | undefined>
     const windows: QuotaWindow[] = [];
     if (usage.five_hour && typeof usage.five_hour.utilization === "number") {
       windows.push({
-        label: "5 год",
+        label: UI.quotaWindow5h,
         usedPct: Math.round(usage.five_hour.utilization),
         resetsAtIso: typeof usage.five_hour.resets_at === "string" ? usage.five_hour.resets_at : "",
         windowMinutes: 300,
@@ -181,14 +183,14 @@ async function pollClaude(state: LocalState): Promise<ProviderQuota | undefined>
     }
     if (usage.seven_day && typeof usage.seven_day.utilization === "number") {
       windows.push({
-        label: "тиждень",
+        label: UI.quotaWindowWeekly,
         usedPct: Math.round(usage.seven_day.utilization),
         resetsAtIso: typeof usage.seven_day.resets_at === "string" ? usage.seven_day.resets_at : "",
         windowMinutes: 10080,
       });
     }
     if (windows.length === 0) {
-      throw new Error("Anthropic повернув порожні вікна квот");
+      throw new Error("Anthropic returned empty quota windows");
     }
 
     state.claudeBackoffUntilMs = undefined;
@@ -229,7 +231,7 @@ async function pollCodex(state: LocalState): Promise<ProviderQuota | undefined> 
     }
     if (res.status === 401 || res.status === 403) {
       state.codexBackoffUntilMs = Date.now() + 10 * 60_000;
-      throw new Error(`Codex HTTP ${res.status} (оновіть сесію Codex CLI)`);
+      throw new Error(`Codex HTTP ${res.status} (refresh Codex CLI session)`);
     }
     if (!res.ok) throw new Error(`Codex HTTP ${res.status}`);
 
@@ -244,7 +246,7 @@ async function pollCodex(state: LocalState): Promise<ProviderQuota | undefined> 
     const sec = data.rate_limit?.secondary_window;
     if (sec && typeof sec.used_percent === "number") {
       windows.push({
-        label: "тиждень",
+        label: UI.quotaWindowWeekly,
         usedPct: Math.round(sec.used_percent),
         resetsAtIso:
           typeof sec.reset_at === "number" && Number.isFinite(sec.reset_at)
@@ -256,7 +258,7 @@ async function pollCodex(state: LocalState): Promise<ProviderQuota | undefined> 
     const pri = data.rate_limit?.primary_window;
     if (pri && typeof pri.used_percent === "number" && (!sec || (pri.limit_window_seconds ?? 18000) < 86400)) {
       windows.push({
-        label: "5 год",
+        label: UI.quotaWindow5h,
         usedPct: Math.round(pri.used_percent),
         resetsAtIso:
           typeof pri.reset_at === "number" && Number.isFinite(pri.reset_at)
@@ -266,7 +268,7 @@ async function pollCodex(state: LocalState): Promise<ProviderQuota | undefined> 
       });
     }
     if (windows.length === 0) {
-      throw new Error("Codex повернув порожні вікна квот");
+      throw new Error("Codex returned empty quota windows");
     }
 
     state.codexBackoffUntilMs = undefined;
@@ -279,7 +281,7 @@ async function pollCodex(state: LocalState): Promise<ProviderQuota | undefined> 
 
 async function main(): Promise<void> {
   if (!PUSH_TOKEN) {
-    throw new Error("Задайте змінну середовища PUSH_API_KEY (або DASHBOARD_KEY)");
+    throw new Error("Set PUSH_API_KEY (or DASHBOARD_KEY) environment variable");
   }
 
   const state = await loadState();
@@ -292,7 +294,7 @@ async function main(): Promise<void> {
   if (right) body.right = right;
 
   if (!body.left && !body.right) {
-    console.warn("[push-from-mac] Немає свіжих даних для відправки");
+    console.warn("[push-from-mac] No fresh data to send");
     return;
   }
 
