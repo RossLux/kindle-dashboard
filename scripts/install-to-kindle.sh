@@ -113,8 +113,8 @@ if [ "$SKIP_WB2" -eq 0 ]; then
   echo "     (НЕ встановлюйте старий Universal Hotfix — WinterBreak2 v1.1.0 вже все має!)"
   echo "  5. Після запуску сервера на Raspberry Pi оновіть URL/ключ через:"
   echo "     sh scripts/install-to-kindle.sh --skip-wb2 --server http://<IP-PI>:3080 --key <DASHBOARD_KEY>"
-  echo "  6. У бібліотеці Kindle натисніть 'Dashboard (Battery 5 min)'!"
+  echo "  6. У бібліотеці Kindle натисніть 'Kindle Dashboard (Auto)'!"
 else
-  echo "  1. Безпечно витягніть (Eject) Kindle з Mac."
-  echo "  2. У бібліотеці Kindle натисніть 'Dashboard (Battery 5 min)' (або 'Dashboard (USB 1 min)')."
+  echo "  1. Безпечно витягніть (Eject) Kindle з комп'ютера."
+  echo "  2. У бібліотеці Kindle натисніть 'Kindle Dashboard (Auto)' (або 'Kindle Dashboard (USB 1 min)')."
 fi

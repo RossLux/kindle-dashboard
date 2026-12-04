@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>com.ross.kindledash-push</string>
+  <string>com.kindledash.push</string>
   <key>ProgramArguments</key>
   <array>
     <string>/bin/zsh</string>

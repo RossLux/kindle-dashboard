@@ -309,8 +309,8 @@ export async function fetchWeather(): Promise<WeatherStatus> {
     "weather",
     10 * 60_000,
     async () => {
-      const lat = process.env.WEATHER_LAT || "48.9226";
-      const lon = process.env.WEATHER_LON || "24.7111";
+      const lat = process.env.WEATHER_LAT || "50.4501";
+      const lon = process.env.WEATHER_LON || "30.5234";
       const url =
         `https://api.open-meteo.com/v1/forecast?latitude=${encodeURIComponent(lat)}&longitude=${encodeURIComponent(lon)}` +
         `&current=temperature_2m,apparent_temperature,relative_humidity_2m,pressure_msl,wind_speed_10m,weather_code` +
@@ -391,8 +391,8 @@ export async function fetchAirQuality(): Promise<AirQualityStatus> {
     "air-quality",
     15 * 60_000,
     async () => {
-      const lat = process.env.WEATHER_LAT || "48.9226";
-      const lon = process.env.WEATHER_LON || "24.7111";
+      const lat = process.env.WEATHER_LAT || "50.4501";
+      const lon = process.env.WEATHER_LON || "30.5234";
       const url =
         `https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${encodeURIComponent(lat)}&longitude=${encodeURIComponent(lon)}` +
         `&current=european_aqi,pm2_5,pm10&timezone=Europe%2FKyiv`;
@@ -520,7 +520,7 @@ async function fetchRegionAlertStatus(
     45_000,
     async () => {
       const token = process.env.ALERTS_TOKEN?.trim();
-      if (token) {
+      if (token && uid) {
         try {
           return await fetchAlertFromAlertsInUa(token, uid, regionName);
         } catch (primaryErr) {
@@ -548,22 +548,21 @@ async function fetchRegionAlertStatus(
 }
 
 export async function fetchAlertStatus(): Promise<AlertStatus> {
-  const regionName = process.env.ALERT_REGION_NAME?.trim() || "Івано-Франківська область";
-  const uid = process.env.ALERT_REGION_UID?.trim() || "13";
+  const regionName = process.env.ALERT_REGION_NAME?.trim() || "м. Київ";
+  const uid = process.env.ALERT_REGION_UID?.trim() || "31";
   return fetchRegionAlertStatus(`alerts:primary:${regionName}`, regionName, uid);
 }
 
 export async function fetchSecondaryAlertStatus(): Promise<AlertStatus | null> {
-  const raw = process.env.ALERT_SECONDARY_REGION_NAME;
-  const trimmed = raw === undefined ? "м. Київ" : raw.trim();
+  const trimmed = (process.env.ALERT_SECONDARY_REGION_NAME || "").trim();
   if (!trimmed || /^(none|off|false|-)$/i.test(trimmed)) {
     return null;
   }
-  const primaryRegion = process.env.ALERT_REGION_NAME?.trim() || "Івано-Франківська область";
+  const primaryRegion = process.env.ALERT_REGION_NAME?.trim() || "м. Київ";
   if (trimmed === primaryRegion) {
     return null;
   }
-  const uid = process.env.ALERT_SECONDARY_REGION_UID?.trim() || "31";
+  const uid = process.env.ALERT_SECONDARY_REGION_UID?.trim() || "";
   return fetchRegionAlertStatus(`alerts:secondary:${trimmed}`, trimmed, uid);
 }
 
@@ -708,8 +707,8 @@ function parseYasnoSlots(slots: Array<{ start: number; end: number; type: string
 }
 
 export async function fetchOutages(now: Date): Promise<OutageSchedule> {
-  const queue = process.env.OUTAGE_QUEUE || "2.2";
-  const provider = (process.env.OUTAGE_PROVIDER || "prykarpattia").toLowerCase();
+  const queue = process.env.OUTAGE_QUEUE || "1.1";
+  const provider = (process.env.OUTAGE_PROVIDER || "yasno").toLowerCase();
   const todayKey = getKyivDateKey(now);
   const tomorrowInfo = getKyivDateOffset(now, 1);
 

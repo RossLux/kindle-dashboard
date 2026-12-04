@@ -9,7 +9,7 @@ curl -sS --fail --max-time 10 -X POST "${DASH_SERVER_URL}/api/push-outages" \
   -H "Authorization: Bearer ${PUSH_TOKEN}" \
   -H "Content-Type: application/json" \
   -d '{
-    "queue": "2.2",
+    "queue": "1.1",
     "statusText": "оновлено з резерву",
     "halfHours": [
       "on","on","on","on","on","on","on","on","off","off","off","off",

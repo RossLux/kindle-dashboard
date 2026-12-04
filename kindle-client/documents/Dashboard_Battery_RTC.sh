@@ -1,5 +1,5 @@
 #!/bin/sh
-# Name: Dashboard (Battery 5 min)
-# Author: Ross
+# Name: Kindle Dashboard (Auto)
+# Author: RossLux
 # DontUseFBInk
-/bin/sh /mnt/us/extensions/kindledash/dash.sh start-rtc
+/bin/sh /mnt/us/extensions/kindledash/dash.sh start-auto
