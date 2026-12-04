@@ -1,8 +1,8 @@
-# Локальний конфіг клієнта Kindle (скопіюйте в /Volumes/Kindle/extensions/kindledash/config.sh)
-# Для Raspberry Pi у домашній мережі: http://<IP-Raspberry-Pi>:3080
+# Local Kindle client config (copy to /Volumes/Kindle/extensions/kindledash/config.sh)
+# For a Raspberry Pi on your home LAN: http://<RASPBERRY-PI-IP>:3080
 DASH_BASE_URL="http://192.168.1.100:3080"
 DASH_KEY="change-me-long-random-read-token"
 
-# Kindle Voyage (300 PPI): 1072x1448
+# Screen resolution (Kindle Voyage / PW3 / PW4 300 PPI: 1072x1448; Basic: 600x800; PW1/2: 758x1024; Oasis 2/3: 1264x1680)
 WIDTH="1072"
 HEIGHT="1448"

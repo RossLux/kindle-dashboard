@@ -30,7 +30,7 @@ async function saveState(state: LocalState): Promise<void> {
 
 function decodeKeychainSecret(raw: string): string {
   const trimmed = raw.trim();
-  // macOS `security -w` іноді повертає hex-рядок (якщо містить не-ASCII або переноси рядків)
+  // macOS `security -w` sometimes returns a hex string (for non-ASCII or multiline secrets)
   if (/^[0-9a-fA-F]+$/.test(trimmed) && trimmed.length >= 4 && trimmed.length % 2 === 0) {
     try {
       const decoded = Buffer.from(trimmed, "hex").toString("utf8");
@@ -77,21 +77,21 @@ async function readClaudeAccessToken(): Promise<string> {
     return process.env.CLAUDE_OAUTH_TOKEN.trim();
   }
 
-  // 1. macOS Keychain (основне сховище Claude Code на macOS — токени не залишають машину)
+  // 1. macOS Keychain (primary storage for Claude Code on macOS — tokens never leave this machine)
   const keychainRaw = await readMacKeychainPassword("Claude Code-credentials");
   if (keychainRaw) {
     const token = extractClaudeTokenFromJson(keychainRaw) ?? (keychainRaw.startsWith("{") ? null : keychainRaw);
     if (token) return token;
   }
 
-  // 2. Fallback: локальний файл ~/.claude/.credentials.json (Linux або старіший клієнт)
+  // 2. Fallback: local ~/.claude/.credentials.json file (Linux or older clients)
   const filePath =
     process.env.CLAUDE_CREDENTIALS_PATH || join(homedir(), ".claude", ".credentials.json");
   const raw = await readFile(filePath, "utf8");
   const token = extractClaudeTokenFromJson(raw);
   if (!token) {
     throw new Error(
-      "Claude OAuth accessToken не знайдено у macOS Keychain ('Claude Code-credentials'), CLAUDE_OAUTH_TOKEN або ~/.claude/.credentials.json",
+      "Claude OAuth accessToken not found in macOS Keychain ('Claude Code-credentials'), CLAUDE_OAUTH_TOKEN, or ~/.claude/.credentials.json",
     );
   }
   return token;
@@ -116,17 +116,17 @@ async function readCodexCredentials(): Promise<{ accessToken: string; accountId?
     }
   };
 
-  // 1. Файл ~/.codex/auth.json (типовий шлях Codex CLI)
+  // 1. Local ~/.codex/auth.json file (default Codex CLI path)
   const authPath = process.env.CODEX_AUTH_PATH || join(homedir(), ".codex", "auth.json");
   try {
     const fileText = await readFile(authPath, "utf8");
     const creds = parsePayload(fileText);
     if (creds) return creds;
   } catch {
-    // спробуємо Keychain нижче
+    // Fall back to Keychain below
   }
 
-  // 2. Fallback: macOS Keychain (якщо у Codex CLI увімкнено cli_auth_credentials_store = "keyring")
+  // 2. Fallback: macOS Keychain (when Codex CLI has cli_auth_credentials_store = "keyring")
   const keychainRaw = await readMacKeychainPassword("Codex Auth");
   if (keychainRaw) {
     return parsePayload(keychainRaw);
@@ -286,7 +286,7 @@ async function main(): Promise<void> {
   const [left, right] = await Promise.all([pollClaude(state), pollCodex(state)]);
   await saveState(state);
 
-  // Відправляємо ТІЛЬКИ свіжі дані, щоб при збої сервер чесно показував вік останнього пушу
+  // Send ONLY fresh data so the server accurately reflects the age of the last push on failure
   const body: { left?: ProviderQuota; right?: ProviderQuota } = {};
   if (left) body.left = left;
   if (right) body.right = right;

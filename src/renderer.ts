@@ -112,7 +112,7 @@ function formatForecastDayLabel(day: ForecastDay, idx: number): string {
 }
 
 function renderMiniWeatherIcon(cx: number, cy: number, code: number): string {
-  // Ясно
+  // Clear / mostly clear
   if (code === 0 || code === 1) {
     return `<g transform="translate(${cx}, ${cy})">
       <circle cx="0" cy="0" r="4.5" fill="none" stroke="#181818" stroke-width="1.8"/>
@@ -126,14 +126,14 @@ function renderMiniWeatherIcon(cx: number, cy: number, code: number): string {
       <line x1="4.8" y1="-4.8" x2="6.3" y2="-6.3" stroke="#181818" stroke-width="1.5" stroke-linecap="round"/>
     </g>`;
   }
-  // Мінлива хмарність
+  // Partly cloudy
   if (code === 2) {
     return `<g transform="translate(${cx}, ${cy})">
       <circle cx="-3.5" cy="-3.5" r="3.4" fill="none" stroke="#181818" stroke-width="1.6"/>
       <path d="M -5,5.5 H 6.5 A 3.5,3.5 0 0 0 6.5,-1.5 A 4.5,4.5 0 0 0 -1.8,-2.2 A 3.4,3.4 0 0 0 -5,5.5 Z" fill="#C6C6C6" stroke="#181818" stroke-width="1.7" stroke-linejoin="round"/>
     </g>`;
   }
-  // Туман
+  // Fog
   if (code === 45 || code === 48) {
     return `<g transform="translate(${cx}, ${cy})">
       <line x1="-8" y1="-4" x2="8" y2="-4" stroke="#181818" stroke-width="1.9" stroke-linecap="round"/>
@@ -141,7 +141,7 @@ function renderMiniWeatherIcon(cx: number, cy: number, code: number): string {
       <line x1="-8" y1="5" x2="5" y2="5" stroke="#181818" stroke-width="1.9" stroke-linecap="round"/>
     </g>`;
   }
-  // Сніг / снігопад
+  // Snow / snow showers
   if ((code >= 71 && code <= 77) || code === 85 || code === 86) {
     return `<g transform="translate(${cx}, ${cy})">
       <path d="M -6.5,1 H 6.5 A 3.2,3.2 0 0 0 6.5,-5.3 A 4.6,4.6 0 0 0 -2.3,-6.2 A 3.6,3.6 0 0 0 -6.5,1 Z" fill="none" stroke="#181818" stroke-width="1.7" stroke-linejoin="round"/>
@@ -150,14 +150,14 @@ function renderMiniWeatherIcon(cx: number, cy: number, code: number): string {
       <circle cx="4.8" cy="5.5" r="1.4" fill="#181818"/>
     </g>`;
   }
-  // Гроза
+  // Thunderstorm
   if (code >= 95) {
     return `<g transform="translate(${cx}, ${cy})">
       <path d="M -6.5,0.5 H 6.5 A 3.2,3.2 0 0 0 6.5,-5.8 A 4.6,4.6 0 0 0 -2.3,-6.7 A 3.6,3.6 0 0 0 -6.5,0.5 Z" fill="none" stroke="#181818" stroke-width="1.7" stroke-linejoin="round"/>
       <polyline points="0.5,1 -2.2,5 1,5 -1.2,9.2" fill="none" stroke="#181818" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
     </g>`;
   }
-  // Дощ / мряка / злива
+  // Rain / drizzle / showers
   if ((code >= 51 && code <= 67) || (code >= 80 && code <= 82)) {
     return `<g transform="translate(${cx}, ${cy})">
       <path d="M -6.5,0.8 H 6.5 A 3.2,3.2 0 0 0 6.5,-5.5 A 4.6,4.6 0 0 0 -2.3,-6.4 A 3.6,3.6 0 0 0 -6.5,0.8 Z" fill="none" stroke="#181818" stroke-width="1.7" stroke-linejoin="round"/>
@@ -166,7 +166,7 @@ function renderMiniWeatherIcon(cx: number, cy: number, code: number): string {
       <line x1="5" y1="3.8" x2="3.7" y2="7.8" stroke="#181818" stroke-width="1.7" stroke-linecap="round"/>
     </g>`;
   }
-  // Хмарно (default)
+  // Overcast (default)
   return `<g transform="translate(${cx}, ${cy})">
     <path d="M -7,4.5 H 7 A 3.4,3.4 0 0 0 7,-2.2 A 4.8,4.8 0 0 0 -2.2,-3.2 A 3.9,3.9 0 0 0 -7,4.5 Z" fill="none" stroke="#181818" stroke-width="1.8" stroke-linejoin="round"/>
   </g>`;
@@ -672,7 +672,7 @@ export function buildDashboardSvg(
 ): string {
   const safeW = Number.isFinite(targetWidth) && targetWidth > 0 ? targetWidth : 600;
   const safeH = Number.isFinite(targetHeight) && targetHeight > 0 ? targetHeight : 800;
-  // Точна (не округлена до цілого) віртуальна висота усуває 1px blur при resvg -> sharp на 758x1024 / 1072x1448 / 1264x1680
+  // Exact (non-rounded) virtual height avoids 1px blur during resvg -> sharp scaling on 758x1024 / 1072x1448 / 1264x1680
   const virtualHeight = Number(Math.max(760, Math.min(900, 600 * (safeH / safeW))).toFixed(4));
   const bottomCardY = 528;
   const bottomCardH = Number((virtualHeight - bottomCardY - 16).toFixed(2));
@@ -814,7 +814,7 @@ export function buildDashboardSvg(
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 ${virtualHeight}" width="600" height="${virtualHeight}">
     <rect x="0" y="0" width="600" height="${virtualHeight}" fill="#DCDCDC"/>
 
-    <!-- 1. Темний хедер -->
+    <!-- 1. Dark header -->
     <rect x="18" y="16" width="564" height="166" rx="18" fill="#1F1F1F"/>
     <text x="38" y="102" font-family="${FONT_STACK}" font-size="82" font-weight="800" letter-spacing="-2" fill="#F5F5F5">${esc(timeStr)}</text>
     ${refreshBadgeSvg}
@@ -830,13 +830,13 @@ export function buildDashboardSvg(
     <text x="38" y="158" font-family="${FONT_STACK}" font-size="20.5" font-weight="500" fill="#CFCFCF">${esc(truncateText(dateStr, 28))}</text>
     ${batteryWidgetSvg}
 
-    <!-- 2. Рядок свят / подій дня -->
+    <!-- 2. Holidays / day events line -->
     <text x="300" y="206" text-anchor="middle" font-family="${FONT_STACK}" font-size="${holidaysFontSize}" font-weight="600" fill="#363636">${esc(holidaysLabel)}</text>
 
-    <!-- 3. Плашка повітряної тривоги -->
+    <!-- 3. Air-raid alert banner -->
     ${renderAlertBanner(data.alert, data.secondaryAlert)}
 
-    <!-- 4. Картка графіка відключень (Сьогодні + Завтра + підсумок годин) -->
+    <!-- 4. Power outage schedule card (Today + Tomorrow + hours summary) -->
     <rect x="18" y="288" width="564" height="226" rx="16" fill="#C6C6C6"/>
     <text x="36" y="320" font-family="${FONT_STACK}" font-size="22" font-weight="700" fill="#181818">Черга ${esc(truncateText(data.outages.queue, 8))}</text>
     <text x="564" y="320" text-anchor="end" font-family="${FONT_STACK}" font-size="${outageStatusFontSize}" font-weight="700" fill="#262626">${esc(outageStatusLabel)}</text>
@@ -866,7 +866,7 @@ export function buildDashboardSvg(
     <text x="564" y="445" text-anchor="end" font-family="${FONT_STACK}" font-size="13.5" font-weight="600" fill="${tomorrow ? "#2C2C2C" : "#4A4A4A"}">${esc(tomorrowStatus)}</text>
     ${tomorrowBarSvg}
 
-    <!-- Легенда графіка -->
+    <!-- Schedule legend -->
     <rect x="36" y="492" width="10" height="10" rx="2" fill="#1A1A1A"/>
     <text x="51" y="501" font-family="${FONT_STACK}" font-size="11.5" font-weight="500" fill="#3C3C3C">немає світла</text>
     <rect x="150" y="492" width="10" height="10" rx="2" fill="#8E8E8E"/>
@@ -874,12 +874,12 @@ export function buildDashboardSvg(
     <rect x="316" y="492" width="10" height="10" rx="2" fill="#E8E8E8" stroke="#303030" stroke-width="1"/>
     <text x="331" y="501" font-family="${FONT_STACK}" font-size="11.5" font-weight="500" fill="#3C3C3C">є світло</text>
 
-    <!-- 5. Дві нижні картки -->
+    <!-- 5. Two bottom cards -->
     ${bottomCardsSvg}
   </svg>`;
 }
 
-// Обмежуємо нативний кеш libvips/sharp, щоб RSS сервера на Pi був стабільним тижнями
+// Cap native libvips/sharp cache so server RSS on Raspberry Pi stays flat over weeks
 sharp.cache({ memory: 32, files: 0, items: 10 });
 
 let cachedFontConfig: { customDir: string; fontDirs: string[]; defaultFontFamily: string } | null = null;
@@ -941,7 +941,7 @@ export async function renderKindlePng(
     });
   }
 
-  // Строгий 8-bit 1-channel Grayscale (colorType=0) non-interlaced PNG для Kindle FBInk / eips
+  // Strict 8-bit 1-channel Grayscale (colorType=0) non-interlaced PNG for Kindle FBInk / eips
   return pipeline
     .flatten({ background: "#DCDCDC" })
     .toColourspace("b-w")

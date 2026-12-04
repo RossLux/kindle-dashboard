@@ -1,5 +1,6 @@
 node_modules/
 .env
 *.png
+!assets/*.png
 *.log
 .DS_Store

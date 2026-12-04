@@ -192,9 +192,9 @@ describe("Renderer: Anti-Silent-Failure & edge cases", () => {
 describe("Collectors: interval parsing, outage summaries & Retry-After", () => {
   test("parseOeIfIntervals handles 23:59, midnight 00:00 end, 00:00-00:00 no-op, and sub-30m", () => {
     const slots = parseOeIfIntervals([
-      { from: "00:00", to: "00:00", status: 1 }, // порожній, має ігноруватись
-      { from: "14:00", to: "14:15", status: 2 }, // слот 28 = maybe
-      { from: "23:00", to: "23:59", status: 1 }, // слоти 46 і 47 = off
+      { from: "00:00", to: "00:00", status: 1 }, // empty interval, must be ignored
+      { from: "14:00", to: "14:15", status: 2 }, // slot 28 = maybe
+      { from: "23:00", to: "23:59", status: 1 }, // slots 46 and 47 = off
     ]);
     expect(slots[0]).toBe("on");
     expect(slots[28]).toBe("maybe");
@@ -430,7 +430,7 @@ describe("Gemini (Antigravity /usage): JSON & TSV parser + sparkle icon", () => 
 describe("Autonomous widgets: Forecast 3d, Air Quality & Tomorrow Outages", () => {
   test("computePowerHours and formatOutageHoursSummary count 30-min slots accurately", () => {
     const slots: SlotState[] = Array(48).fill("on");
-    for (let i = 0; i < 15; i++) slots[i] = "off"; // 7.5 год без світла, 16.5 год зі світлом
+    for (let i = 0; i < 15; i++) slots[i] = "off"; // 7.5 h without power, 16.5 h with power
     expect(computePowerHours(slots)).toEqual({ onHours: 16.5, offHours: 7.5, maybeHours: 0 });
     expect(formatOutageHoursSummary(slots)).toBe("світло 16,5 год · без 7,5 год");
 
@@ -502,7 +502,7 @@ describe("Autonomous widgets: Forecast 3d, Air Quality & Tomorrow Outages", () =
     expect(svg).toContain("відчувається -8°");
     expect(svg).not.toContain("NaN");
 
-    // Перевіряємо строгий 1-channel 8-bit grayscale PNG на Kindle Voyage
+    // Verify strict 1-channel 8-bit grayscale PNG for Kindle Voyage
     const png = await renderKindlePng(envData, 1072, 1448);
     const meta = await sharp(png).metadata();
     expect(meta.width).toBe(1072);

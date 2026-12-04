@@ -1,6 +1,6 @@
 #!/bin/sh
 
-# === БАЗОВІ НАЛАШТУВАННЯ (можна перевизначити в extensions/kindledash/config.sh) ===
+# === BASE SETTINGS (can be overridden in extensions/kindledash/config.sh) ===
 DASH_BASE_URL="https://your-server.example.com"
 DASH_KEY="change-me-long-random-token"
 WIDTH="600"
@@ -9,7 +9,7 @@ HEIGHT="800"
 USB_REFRESH_SEC=60
 RTC_REFRESH_SEC=300
 BAT_FALLBACK_REFRESH_SEC=300
-# Повна інверсія E-Ink (очищення ghosting) не частіше ніж раз на 15 хв (900 сек)
+# Full E-Ink inversion (ghosting cleanup) no more than once every 15 min (900 sec)
 FULL_FLASH_INTERVAL_SEC=900
 RTC_FULL_FLASH_EVERY=3
 USB_FULL_FLASH_EVERY=15
@@ -21,10 +21,10 @@ PERSIST_LOG="${EXT_DIR}/dash.log"
 TMP_PNG="/tmp/dash.png"
 CA_CERT="${EXT_DIR}/cacert.pem"
 
-# Опційний локальний конфіг (зручно, щоб оновлення dash.sh не перезаписували ключ/URL)
+# Optional local config (keeps URL/token intact when dash.sh is updated)
 [ -f "${EXT_DIR}/config.sh" ] && . "${EXT_DIR}/config.sh"
 
-# Прибираємо хвостовий слеш, щоб не отримувати //dashboard.png (404)
+# Strip trailing slash to avoid requesting //dashboard.png (404)
 DASH_BASE_URL="${DASH_BASE_URL%/}"
 
 append_bounded_log() {
@@ -39,7 +39,7 @@ append_bounded_log() {
 }
 
 log_msg() {
-  # Детальний лог у RAM (/tmp) + важливі події у флеш-лог (макс 16 КБ, без зносу флешу)
+  # Detailed log in RAM (/tmp) + important events in flash log (max 16 KB to avoid flash wear)
   append_bounded_log "$LOG_FILE" 65536 100 "$*"
   case "$*" in
     Starting*|Stopped*|ERROR:*|WARN:*|INFO:*)
@@ -81,7 +81,7 @@ get_battery() {
 }
 
 get_charging() {
-  # Спершу sysfs (працює навіть коли powerd зупинений у RTC/auto-режимі)
+  # Check sysfs first (works even when powerd is stopped in RTC/auto mode)
   for st in /sys/class/power_supply/*bat*/status /sys/class/power_supply/battery/status /sys/class/power_supply/max77696-battery/status; do
     if [ -r "$st" ]; then
       case "$(cat "$st" 2>/dev/null)" in
@@ -156,7 +156,7 @@ prepare_screen() {
 }
 
 restore_kindle_ui() {
-  # Спершу піднімаємо powerd, і лише потім керуємо його LIPC-властивостями
+  # Start powerd first before modifying its LIPC properties
   start_service powerd
   sleep 1
   if command -v lipc-set-prop >/dev/null 2>&1; then
@@ -234,8 +234,8 @@ draw_png() {
 }
 
 pick_rtc_devices() {
-  # На багатьох i.MX6/i.MX7 Kindle PMIC-таймер пробудження — це rtc1, а не rtc0.
-  # Спершу повертаємо пристрої з wakeup=enabled, потім решту.
+  # On many i.MX6/i.MX7 Kindles, the PMIC wakeup timer is rtc1 rather than rtc0.
+  # Return devices with wakeup=enabled first, followed by the rest.
   ENABLED=""
   OTHER=""
   for dev in rtc1 rtc0; do
@@ -257,7 +257,7 @@ arm_wakealarm() {
   [ -w "$WAKE_FILE" ] || return 1
 
   echo 0 > "$WAKE_FILE" 2>/dev/null
-  # Читаємо час саме з апаратного RTC (since_epoch), щоб розсинхрон з date +%s не завів будильник у минуле!
+  # Read hardware RTC time (since_epoch) so skew against date +%s never sets an alarm in the past
   RTC_NOW=$(cat "$EPOCH_FILE" 2>/dev/null | tr -dc '0-9')
   if [ -z "$RTC_NOW" ] || ! [ "$RTC_NOW" -gt 1000000000 ] 2>/dev/null; then
     RTC_NOW=$(date +%s 2>/dev/null | tr -dc '0-9')
@@ -298,15 +298,15 @@ suspend_rtc() {
   PERIOD_S="$1"
   PRE_WAIT=$(calc_aligned_sleep "$PERIOD_S" 0)
 
-  # Якщо до межі хвилини/інтервалу залишилось < 18 сек, не вимикаємо Wi-Fi і не ставимо занадто короткий RTC-будильник
+  # If < 18 sec remain until the minute/period boundary, keep Wi-Fi up and avoid an overly short RTC alarm
   if [ "$PRE_WAIT" -lt 18 ] 2>/dev/null; then
     sleep $((PRE_WAIT + 1))
     return
   fi
 
-  # 3 секунди на фізичне завершення руху E-Ink капсул
+  # Wait 3 seconds for E-Ink microcapsules to finish settling
   sleep 3
-  # Вимикаємо Wi-Fi перед сном (прибирає фоновий жор і застарілий ip route після пробудження)
+  # Disable Wi-Fi before suspend (reduces idle drain and prevents stale ip routes on wake)
   disable_wifi
   sleep 1
 
@@ -339,7 +339,7 @@ suspend_rtc() {
   AFTER=$(date +%s 2>/dev/null || echo 0)
   ELAPSED=$((AFTER - BEFORE))
 
-  # Захист від hot-loop при EBUSY (напр. підключений USB або відхилений suspend)
+  # Guard against hot-loop on EBUSY (e.g., USB plugged in or rejected suspend)
   if [ "$SUSPENDED" -eq 0 ] || [ "$ELAPSED" -lt 2 ]; then
     log_msg "WARN: RTC suspend did not sleep (suspended=${SUSPENDED}, elapsed=${ELAPSED}s), falling back to sleep ${SLEEP_S}s"
     sleep "$SLEEP_S"
@@ -431,7 +431,7 @@ run_loop() {
         mv "${TMP_PNG}.new" "$TMP_PNG"
         NOW_S=$(date +%s 2>/dev/null || echo 0)
 
-        # Повна інверсія E-Ink за часом (>= 15 хв), а не за кроками — усуває зайві флеші при 1-хв оновленні
+        # Time-based full E-Ink flash (>= 15 min) instead of step-based — avoids excessive flashes on 1-min refreshes
         if [ "$STEP" -eq 0 ] || [ "$NOW_S" -eq 0 ] || [ $((NOW_S - LAST_FULL_FLASH)) -ge "$FULL_FLASH_INTERVAL_SEC" ]; then
           draw_png "full"
           LAST_FULL_FLASH="$NOW_S"

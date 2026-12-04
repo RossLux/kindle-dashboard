@@ -20,17 +20,17 @@ while [ "$#" -gt 0 ]; do
     -h|--help)
       cat <<EOF
 Usage: sh scripts/install-to-kindle.sh [options]
-  --mount PATH     Шлях до USB-диска Kindle (за замовчуванням /Volumes/Kindle)
-  --server URL     URL сервера (напр. http://192.168.1.50:3080)
-  --key TOKEN      Read-only ключ DASHBOARD_KEY
-  --width PX       Ширина екрана (за замовчуванням 1072 для Kindle Voyage)
-  --height PX      Висота екрана (за замовчуванням 1448 для Kindle Voyage)
-  --skip-wb2       Не завантажувати WinterBreak2 (якщо Kindle вже з джейлбрейком)
+  --mount PATH     Kindle USB mount path (default: /Volumes/Kindle)
+  --server URL     Dashboard server URL (e.g. http://192.168.1.50:3080)
+  --key TOKEN      Read-only DASHBOARD_KEY
+  --width PX       Screen width in pixels (default: 1072 for Kindle Voyage/PW3/PW4)
+  --height PX      Screen height in pixels (default: 1448 for Kindle Voyage/PW3/PW4)
+  --skip-wb2       Skip downloading WinterBreak2 (if Kindle is already jailbroken)
 EOF
       exit 0
       ;;
     *)
-      echo "Невідомий параметр: $1" >&2
+      echo "Unknown option: $1" >&2
       exit 1
       ;;
   esac
@@ -40,81 +40,81 @@ SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 REPO_ROOT=$(CDPATH= cd -- "${SCRIPT_DIR}/.." && pwd)
 
 if [ ! -d "$KINDLE_MOUNT" ]; then
-  echo "ПОМИЛКА: диск Kindle не знайдено за шляхом '${KINDLE_MOUNT}'." >&2
-  echo "Підключіть Kindle по USB або передайте --mount /шлях/до/Kindle" >&2
+  echo "ERROR: Kindle drive not found at '${KINDLE_MOUNT}'." >&2
+  echo "Connect your Kindle via USB or pass --mount /path/to/Kindle" >&2
   exit 1
 fi
 
-echo "==> Знайдено Kindle: ${KINDLE_MOUNT}"
+echo "==> Found Kindle: ${KINDLE_MOUNT}"
 
-# 1. Видаляємо будь-які незавершені OTA-оновлення в корені
+# 1. Remove any pending OTA firmware updates in the Kindle root
 for f in "${KINDLE_MOUNT}"/update*.bin "${KINDLE_MOUNT}"/update.bin.tmp.partial; do
   if [ -e "$f" ]; then
-    echo "==> Видаляю OTA-файл: $f"
+    echo "==> Removing pending OTA file: $f"
     rm -f "$f"
   fi
 done
 
-# 2. Встановлюємо WinterBreak2 v1.1.0 (HDNEXT — без Amazon-акаунту, із вбудованим FBInk + Scriptlets)
+# 2. Install WinterBreak2 v1.1.0 (includes OTA blocking, FBInk, and .sh Scriptlets)
 if [ "$SKIP_WB2" -eq 0 ]; then
   TMP_ZIP=$(mktemp /tmp/wb2.XXXXXX.zip)
-  echo "==> Завантажую WinterBreak2 v1.1.0..."
+  echo "==> Downloading WinterBreak2 v1.1.0..."
   curl -fsSL "$WB2_URL" -o "$TMP_ZIP"
   unzip -oq "$TMP_ZIP" -d "$KINDLE_MOUNT"
   rm -f "$TMP_ZIP"
-  echo "==> WinterBreak2 розпаковано в ${KINDLE_MOUNT}/winterbreak2/"
+  echo "==> Extracted WinterBreak2 to ${KINDLE_MOUNT}/winterbreak2/"
 fi
 
-# 3. Копіюємо клієнт kindledash
+# 3. Copy the kindledash client files
 EXT_DST="${KINDLE_MOUNT}/extensions/kindledash"
 mkdir -p "$EXT_DST"
 cp "${REPO_ROOT}/kindle-client/extensions/kindledash/config.xml" "$EXT_DST/"
 cp "${REPO_ROOT}/kindle-client/extensions/kindledash/menu.json" "$EXT_DST/"
 cp "${REPO_ROOT}/kindle-client/extensions/kindledash/dash.sh" "$EXT_DST/"
 
-# 4. Завантажуємо актуальний cacert.pem (на випадок HTTPS)
+# 4. Download an up-to-date CA bundle (required for HTTPS on older Kindle root certs)
 if [ ! -f "${EXT_DST}/cacert.pem" ]; then
-  echo "==> Завантажую cacert.pem..."
+  echo "==> Downloading cacert.pem..."
   curl -fsSL "https://curl.se/ca/cacert.pem" -o "${EXT_DST}/cacert.pem"
 fi
 
-# 5. Копіюємо HDNEXT Scriptlets у documents/ (з'являться прямо в бібліотеці Kindle!)
+# 5. Copy Scriptlets into documents/ (appear directly in the Kindle Library)
 DOCS_DST="${KINDLE_MOUNT}/documents"
 mkdir -p "$DOCS_DST"
 cp "${REPO_ROOT}/kindle-client/documents/Dashboard_Battery_RTC.sh" "$DOCS_DST/"
 cp "${REPO_ROOT}/kindle-client/documents/Dashboard_USB_Desk.sh" "$DOCS_DST/"
-# Прибираємо приховані macOS AppleDouble файли (._*), які інколи збивають індексатор Kindle
+# Clean hidden macOS AppleDouble files (._*) that can confuse the Kindle library indexer
 rm -f "${DOCS_DST}"/._* "${EXT_DST}"/._*
 
-# 6. Створюємо або оновлюємо config.sh
+# 6. Create or update local config.sh
 CFG_FILE="${EXT_DST}/config.sh"
 if [ -n "$DASH_BASE_URL" ] || [ -n "$DASH_KEY" ] || [ ! -f "$CFG_FILE" ]; then
   FINAL_URL="${DASH_BASE_URL:-http://192.168.1.100:3080}"
   FINAL_KEY="${DASH_KEY:-change-me-long-random-read-token}"
   cat > "$CFG_FILE" <<EOF
-# Локальний конфіг клієнта Kindle Dashboard
+# Local Kindle Dashboard client configuration
 DASH_BASE_URL="${FINAL_URL}"
 DASH_KEY="${FINAL_KEY}"
 WIDTH="${WIDTH}"
 HEIGHT="${HEIGHT}"
 EOF
-  echo "==> Записано конфіг: ${CFG_FILE} (${WIDTH}x${HEIGHT}, ${FINAL_URL})"
+  echo "==> Wrote config: ${CFG_FILE} (${WIDTH}x${HEIGHT}, ${FINAL_URL})"
 else
-  echo "==> Існуючий ${CFG_FILE} збережено без змін"
+  echo "==> Preserved existing ${CFG_FILE}"
 fi
 
 echo ""
-echo "ГОТОВО! Що робити далі на Kindle:"
+echo "DONE! Next steps on your Kindle:"
 if [ "$SKIP_WB2" -eq 0 ]; then
-  echo "  1. Безпечно витягніть (Eject) Kindle з Mac."
-  echo "  2. Вимкніть Airplane Mode і підключіть Kindle до домашнього Wi-Fi."
-  echo "  3. Відкрийте Menu (три крапки) -> Experimental Browser -> https://penguins184.xyz/wb2"
-  echo "  4. Натисніть Jailbreak і дочекайтеся завершення + перезавантаження."
-  echo "     (НЕ встановлюйте старий Universal Hotfix — WinterBreak2 v1.1.0 вже все має!)"
-  echo "  5. Після запуску сервера на Raspberry Pi оновіть URL/ключ через:"
-  echo "     sh scripts/install-to-kindle.sh --skip-wb2 --server http://<IP-PI>:3080 --key <DASHBOARD_KEY>"
-  echo "  6. У бібліотеці Kindle натисніть 'Kindle Dashboard (Auto)'!"
+  echo "  1. Safely eject your Kindle and unplug the USB cable."
+  echo "  2. Disable Airplane Mode and connect your Kindle to Wi-Fi."
+  echo "  3. Open Menu (three dots) -> Experimental Browser -> https://penguins184.xyz/wb2"
+  echo "  4. Tap Jailbreak and wait for completion and automatic reboot."
+  echo "     (Do NOT install legacy Universal Hotfix — WinterBreak2 v1.1.0 includes everything!)"
+  echo "  5. Update server URL/key if needed:"
+  echo "     sh scripts/install-to-kindle.sh --skip-wb2 --server http://<SERVER-IP>:3080 --key <DASHBOARD_KEY>"
+  echo "  6. In your Kindle Library, tap 'Kindle Dashboard (Auto)'!"
 else
-  echo "  1. Безпечно витягніть (Eject) Kindle з комп'ютера."
-  echo "  2. У бібліотеці Kindle натисніть 'Kindle Dashboard (Auto)' (або 'Kindle Dashboard (USB 1 min)')."
+  echo "  1. Safely eject your Kindle and unplug the USB cable."
+  echo "  2. In your Kindle Library, tap 'Kindle Dashboard (Auto)' (or 'Kindle Dashboard (USB 1 min)')."
 fi

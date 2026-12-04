@@ -1,80 +1,84 @@
 # Kindle E-Ink Dashboard
 
-> Autonomous, zero-API-key E-Ink home/desk dashboard for jailbroken Kindle devices powered by a lightweight Bun + TypeScript server (Raspberry Pi, VPS, or Mac).
+An autonomous, zero-API-key E-Ink home and desk dashboard for jailbroken Kindle devices, powered by a lightweight **Bun + TypeScript** server (Raspberry Pi, Linux VPS, or macOS).
 
-Автономний серверний рендерер та клієнт для перетворення старого Kindle (Voyage, Paperwhite, Oasis, Scribe тощо) на енергоефективний E-Ink дашборд для України. Працює **повністю автономно без платних API-ключів, OAuth-токенів і ручного обслуговування**.
+Designed specifically for daily life in Ukraine: live clock, weather & 3-day forecast, air quality, real-time air-raid alerts (with an optional secondary region), and today/tomorrow power outage timelines — with **smart adaptive power management** (1-minute live clock on wall power, deep RTC sleep on battery).
 
-## Що показує дашборд
+<p align="center">
+  <img src="assets/dashboard-preview.png" alt="Kindle E-Ink Dashboard Preview (1072×1448 grayscale)" width="420" />
+</p>
 
-1. **Темний хедер:** великий годинник (`Europe/Kyiv`), дата українською, заряд і статус зарядки Kindle, поточна температура та «відчувається як» (Open-Meteo), а також компактна плашка інтервалу оновлення під годинником при роботі від батареї.
-2. **Повітряна тривога:**
-   - основна плашка для вашого регіону (за замовчуванням `м. Київ`, підтримуються всі області України через публічний `ubilling.net.ua` та опційно `alerts.in.ua` з автоматичним fallback);
-   - опційна **компактна друга плашка праворуч** — зручно стежити за рідним містом або областю поруч із поточною локацією (`ALERT_SECONDARY_REGION_NAME`).
-3. **Графік відключень світла (Сьогодні + Завтра):**
-   - підтримка **YASNO** (Київ / Дніпро), **Прикарпаттяобленерго** (`svitlo.oe.if.ua`) та ручного `POST /api/push-outages`;
-   - 24-годинна шкала на сьогодні з маркером поточного часу, часом наступного ввімкнення/вимкнення та підсумком годин зі світлом;
-   - вирівняна друга шкала на **завтра** (підтягується автоматично щойно оператор публікує графік).
-4. **Прогноз погоди на 3 дні:** монохромні векторні іконки, ймовірність опадів (`%`), макс/мін температура, **схід і захід сонця** та швидкість **вітру** (`м/с`) — усе з Open-Meteo без ключів.
-5. **Якість повітря та атмосфера:** європейський індекс **EAQI** зі шкалою, **PM2.5**, **PM10**, **вологість (%)** та **тиск (мм рт.ст.)** (Open-Meteo Air Quality).
-6. **Опційний режим AI-квот (`DASHBOARD_BOTTOM_MODE=quotas`):** за бажання нижні дві картки можна перемкнути на моніторинг лімітів Claude / Gemini / Codex.
+## Features
 
-## Ключові інженерні особливості
+1. **Dark Header:** Large `Europe/Kyiv` clock, date, Kindle battery level & charging indicator, current temperature + feels-like (Open-Meteo), and a subtle battery refresh-mode pill under the clock (automatically hidden when plugged in).
+2. **Air-Raid Alerts:**
+   - Primary banner for your current region (defaults to Kyiv; supports all Ukrainian regions via the public `ubilling.net.ua` feed, with optional `alerts.in.ua` token + automatic fallback).
+   - Optional **compact secondary alert pill** on the right to keep an eye on a second city/region (`ALERT_SECONDARY_REGION_NAME`).
+3. **Power Outage Schedule (Today + Tomorrow):**
+   - Built-in support for **YASNO** (Kyiv / Dnipro), **Prykarpattiaoblenergo** (`svitlo.oe.if.ua`), and manual push via `POST /api/push-outages`.
+   - 24-hour today timeline with a live current-time marker, next power-on / power-off time, and total hours-with-power summary.
+   - Aligned 24-hour **tomorrow timeline** that appears automatically as soon as the grid operator publishes it.
+4. **3-Day Weather Forecast:** Minimalist monochrome vector weather icons, precipitation probability, high/low temperatures, **sunrise & sunset times**, and **wind speed** (`m/s`) — all from Open-Meteo with no API keys required.
+5. **Air Quality & Atmosphere:** European Air Quality Index (**EAQI**) with a segmented E-Ink gauge, **PM2.5**, **PM10**, **humidity (%)**, and **barometric pressure (mmHg)** via Open-Meteo Air Quality.
+6. **Optional AI Quota Cards (`DASHBOARD_BOTTOM_MODE=quotas`):** Switch the two bottom cards to display Claude / Gemini / Codex usage quotas if desired.
 
-- **Ідеальний рендер під E-Ink:** SVG → `@resvg/resvg-js` → строгий 8-bit 1-channel Grayscale (`colorType=0`) non-interlaced PNG через `sharp` із точною пропорцією під будь-який екран Kindle (`600×800`, `758×1024`, `1072×1448`, `1264×1680`).
-- **Anti-Silent-Failure:** жоден збій API ніколи не маскується під «тривоги немає» чи «без відключень» — показується чесний стан помилки або кеш із часом; вбудований SWR-кеш та експоненційний backoff на `HTTP 429`.
-- **Розумний авто-режим живлення на Kindle (`dash.sh`):**
-  - **На зарядці (`chg=1`):** оновлює екран **щохвилини (`60 с`)**, вирівняно до початку кожної хвилини (`:01–:02`), без плашки під годинником.
-  - **На батареї (`chg=0`):** автоматично переходить у глибокий **RTC-сон** із вимкненням Wi-Fi — **5 хв** вдень, **15 хв** при заряді `≤ 15%` та **30 хв** вночі (`00:00–07:00` за Києвом), показуючи компактну плашку `оновлення кожні X хв` під годинником.
-  - Автоматичний перезапуск Wi-Fi при залипанні DHCP/роутера, апаратний RTC (`since_epoch`), повна інверсія E-Ink раз на 15 хв проти ghosting та компактний постійний лог `extensions/kindledash/dash.log`.
-- **Безпека:** розділені ключі `DASHBOARD_KEY` (read-only для Kindle) і `PUSH_API_KEY` (write-only через `Authorization: Bearer`), fail-closed захист write-ендпоінтів і порівняння ключів через `timingSafeEqual`.
+## Engineering Highlights
+
+- **Crisp E-Ink Rendering:** SVG → `@resvg/resvg-js` → strict 8-bit 1-channel Grayscale (`colorType=0`) non-interlaced PNG via `sharp`, scaled cleanly for any Kindle resolution (`600×800`, `758×1024`, `1072×1448`, `1264×1680`).
+- **Anti-Silent-Failure:** Upstream failures are never masked as "no alert" or "no outages". Stale cached data displays its timestamp badge; cold failures show an explicit error state. Built-in SWR cache with exponential backoff on `HTTP 429`.
+- **Smart Auto-Adaptive Power Management (`dash.sh`):**
+  - **On wall power (`chg=1`):** Refreshes **every 1 minute (`60s`)**, aligned to the top of each minute (`:01–:02`), with no refresh pill shown.
+  - **On battery (`chg=0`):** Automatically switches to deep **RTC suspend** with Wi-Fi disabled between wakes — **5 min** daytime, **15 min** when battery `≤ 15%`, and **30 min** overnight (`00:00–07:00` Kyiv time), showing `оновлення кожні X хв` under the clock.
+  - Automatic Wi-Fi toggle recovery after stale DHCP/router drops, hardware RTC `since_epoch` alarm verification, time-based 15-minute full E-Ink flash against ghosting, and a compact bounded persistent log (`extensions/kindledash/dash.log`).
+- **Key Isolation:** Separate read-only `DASHBOARD_KEY` (for Kindle) and write-only `PUSH_API_KEY` (`Authorization: Bearer` header only), fail-closed write endpoints, and constant-time key comparison (`timingSafeEqual`).
 
 ---
 
-## Структура проєкту
+## Project Structure
 
 ```text
 src/
-  types.ts            # Типи даних з явними станами збоїв (Anti-Silent-Failure)
-  collectors.ts       # Open-Meteo (погода + AQI), ubilling/alerts.in.ua, YASNO/OE IF, SWR-кеш
+  types.ts            # Dashboard data types with explicit error/unknown states
+  collectors.ts       # Open-Meteo (weather + AQI), ubilling/alerts.in.ua, YASNO/OE IF, SWR cache
   renderer.ts         # SVG -> 8-bit 1-channel Grayscale PNG (resvg + sharp)
-  server.ts           # Bun HTTP-сервер, X-Refresh-Sec, auth, ES3 browser view
-  dashboard.test.ts   # Автотести (26 тестів)
+  server.ts           # Bun HTTP server, X-Refresh-Sec header, auth, ES3 browser view
+  dashboard.test.ts   # Automated test suite (26 tests)
 kindle-client/
-  documents/          # WinterBreak2 / SH_Integration скриптлети для бібліотеки Kindle
+  documents/          # WinterBreak2 / SH_Integration scriptlets for the Kindle Library
   extensions/kindledash/
-    dash.sh           # Автономний клієнт Kindle (smart auto / RTC / USB)
-    config.sh.example # Шаблон конфігу клієнта
-    config.xml, menu.json # Сумісність із KUAL
+    dash.sh           # Autonomous Kindle client (smart auto / RTC / USB)
+    config.sh.example # Client config template
+    config.xml, menu.json # KUAL launcher compatibility
 scripts/
-  install-to-kindle.sh    # Інсталятор клієнта на USB-диск Kindle
-  push-outages-example.sh # Приклад ручного пушу графіка відключень
-  push-from-mac.ts        # Опційно: macOS пушер AI-квот (для режиму quotas)
-  sync-gemini-usage.ts    # Опційно: ручний імпорт знімка agy -p /usage
+  install-to-kindle.sh    # One-command installer for USB-mounted Kindle
+  push-outages-example.sh # Example manual outage push script
+  push-from-mac.ts        # Optional macOS AI quota pusher (for quotas mode)
+  sync-gemini-usage.ts    # Optional manual snapshot helper for agy -p /usage
 deploy/
-  kindle-dash.service     # Шаблон systemd-сервісу для Raspberry Pi / Linux VPS
-  caddy.conf              # Шаблон Caddy reverse proxy
-  com.kindledash.push.plist # Опційно: macOS LaunchAgent
+  kindle-dash.service       # systemd unit template for Raspberry Pi / Linux VPS
+  caddy.conf                # Caddy reverse proxy template
+  com.kindledash.push.plist # Optional macOS LaunchAgent
 docs/
-  kindle-jailbreak-setup.md # Покроковий гід із підготовки Kindle (Jailbreak + FBInk)
+  kindle-jailbreak-setup.md # Detailed guide for classic Jailbreak + MRPI + KUAL + FBInk
 ```
 
 ---
 
-## Швидкий старт: 1. Сервер (Raspberry Pi / Linux VPS / Mac)
+## Quick Start: 1. Server Setup (Raspberry Pi / Linux VPS / macOS)
 
-1. Встановіть [Bun](https://bun.sh/) та кириличні шрифти (на Linux):
+1. Install [Bun](https://bun.sh/) and Cyrillic-capable fonts (on Linux):
    ```bash
    sudo apt-get install -y fonts-dejavu-core
    ```
-   *(Опційно можна покласти TTF-файли шрифту `Inter` у папку `./fonts`.)*
+   *(Optionally drop `Inter` TTF font files into `./fonts`.)*
 
-2. Створіть `.env` із шаблону й задайте власні довгі випадкові ключі `DASHBOARD_KEY` та `PUSH_API_KEY`, а також ваше місто/чергу (за замовчуванням — **Київ, YASNO черга `1.1`**):
+2. Copy `.env.example` to `.env`, set long random values for `DASHBOARD_KEY` and `PUSH_API_KEY`, and customize your city/queue (defaults to **Kyiv, YASNO queue `1.1`**):
    ```bash
    cp .env.example .env
    nano .env
    ```
 
-3. Встановіть залежності, проженіть тести й запустіть сервер:
+3. Install dependencies, verify types & tests, and start the server:
    ```bash
    bun install
    bun run typecheck
@@ -82,88 +86,88 @@ docs/
    bun run start
    ```
 
-4. Перевірте в браузері (для LAN-доступу з Kindle виставте `HOST=0.0.0.0` у `.env`):
-   - `http://<IP-СЕРВЕРА>:3080/health`
-   - `http://<IP-СЕРВЕРА>:3080/preview.svg?key=<DASHBOARD_KEY>`
-   - `http://<IP-СЕРВЕРА>:3080/dashboard.png?key=<DASHBOARD_KEY>&w=1072&h=1448&bat=80`
+4. Verify in your browser (set `HOST=0.0.0.0` in `.env` for LAN access from Kindle):
+   - `http://<SERVER-IP>:3080/health`
+   - `http://<SERVER-IP>:3080/preview.svg?key=<DASHBOARD_KEY>`
+   - `http://<SERVER-IP>:3080/dashboard.png?key=<DASHBOARD_KEY>&w=1072&h=1448&bat=80`
 
-5. Для автозапуску 24/7 на Raspberry Pi / Linux адаптуйте [`deploy/kindle-dash.service`](deploy/kindle-dash.service) (шлях і користувач) та увімкніть через `systemctl enable --now kindle-dash`.
+5. For 24/7 autostart on Raspberry Pi / Linux, adapt [`deploy/kindle-dash.service`](deploy/kindle-dash.service) and enable it with `sudo systemctl enable --now kindle-dash`.
 
 ---
 
-## Швидкий старт: 2. Клієнт на Kindle
+## Quick Start: 2. Kindle Client Setup
 
-> **⚠️ Дисклеймер:** Цей проєкт створено виключно з освітньою та хобійною метою і він не повʼязаний з Amazon. Автор **не закликає** зламувати чи модифікувати ваш пристрій — усі дії з джейлбрейком ви виконуєте добровільно, **на власний страх і ризик** (це може порушувати гарантію або призвести до збою ПЗ). Програмне забезпечення надається «як є» (`AS IS`), без жодних гарантій. Якщо ви не хочете робити джейлбрейк — скористайтеся **Варіантом Б** через вбудований браузер.
+> **⚠️ Disclaimer:** This project is provided purely for educational and hobbyist purposes and is not affiliated with Amazon. The author **does not encourage** jailbreaking or modifying your device — any firmware modification or jailbreak is performed voluntarily and **strictly at your own risk** (it may void your warranty or cause software issues). All software is provided `"AS IS"` without warranty of any kind. If you prefer not to jailbreak your Kindle, use **Option B** via the built-in web browser.
 
-### Варіант А — Нативний режим (Jailbreak + FBInk, рекомендовано)
+### Option A — Native Mode (Jailbreak + FBInk, Recommended)
 
-#### Крок 2.1. Якщо Kindle ще НЕ має джейлбрейка (WinterBreak2 v1.1.0+)
-Актуальну сумісність прошивок завжди перевіряйте на [kindlemodding.org](https://kindlemodding.org/) перед початком.
+#### Step 2.1. If your Kindle is NOT jailbroken yet (WinterBreak2 v1.1.0+)
+Always check up-to-date firmware compatibility at [kindlemodding.org](https://kindlemodding.org/) before starting.
 
-1. **Увімкніть Airplane Mode (режим польоту)** на Kindle — доки не заблоковано OTA-оновлення, Wi-Fi не вмикайте.
-2. Перевірте версію прошивки (**Settings → Device Options → Device Info**).
-3. Підключіть Kindle по USB до компʼютера (на macOS зʼявиться `/Volumes/Kindle`) і запустіть інсталятор **без `--skip-wb2`** — він видалить незавершені `update*.bin`, розпакує WinterBreak2 v1.1.0 та одразу скопіює клієнт дашборду:
+1. **Enable Airplane Mode** on your Kindle — keep Wi-Fi off until OTA updates are blocked.
+2. Check your firmware version (**Settings → Device Options → Device Info**).
+3. Connect your Kindle via USB (mounts as `/Volumes/Kindle` on macOS) and run the installer **without `--skip-wb2`** — it removes any pending `update*.bin` files, extracts WinterBreak2 v1.1.0, and installs the dashboard client:
    ```bash
    sh scripts/install-to-kindle.sh \
-     --server "http://<IP-СЕРВЕРА>:3080" \
+     --server "http://<SERVER-IP>:3080" \
      --key "<DASHBOARD_KEY>" \
      --width 1072 \
      --height 1448
    ```
-   *(Для Kindle Paperwhite 3/4/Voyage: `1072×1448`, Paperwhite 1/2: `758×1024`, Basic: `600×800`, Oasis 2/3: `1264×1680`.)*
-4. Безпечно витягніть (`Eject`) Kindle та відʼєднайте кабель.
-5. Вимкніть Airplane Mode, підключіть Kindle до домашнього Wi-Fi та відкрийте **Menu (три крапки) → Experimental Browser**.
-6. Перейдіть на `https://penguins184.xyz/wb2`, натисніть **Jailbreak** і дочекайтеся завершення та автоматичного перезавантаження.
-   - *Важливо:* **не встановлюйте** старий `Update_hotfix_universal.bin` поверх WinterBreak2 v1.1.0 — він уже містить блокування OTA, `FBInk` та підтримку `.sh`-скриптлетів.
-7. Після перезавантаження відкрийте бібліотеку Kindle і натисніть **`Kindle Dashboard (Auto)`**.
+   *(Common resolutions — Paperwhite 3/4/Voyage: `1072×1448`, Paperwhite 1/2: `758×1024`, Basic: `600×800`, Oasis 2/3: `1264×1680`.)*
+4. Safely **Eject** the Kindle and unplug the USB cable.
+5. Disable Airplane Mode, connect the Kindle to your home Wi-Fi, and open **Menu (three dots) → Experimental Browser**.
+6. Navigate to `https://penguins184.xyz/wb2`, tap **Jailbreak**, and wait for the installation and automatic reboot to finish.
+   - *Important:* **Do not install** the legacy `Update_hotfix_universal.bin` on top of WinterBreak2 v1.1.0 — it already bundles OTA blocking, `FBInk`, and `.sh` Scriptlets.
+7. After reboot, open your Kindle Library and tap **`Kindle Dashboard (Auto)`**.
 
-*(Для класичної схеми з OTA Storage Padding / MRPI / KUAL / AdBreak див. детальний чекліст у [`docs/kindle-jailbreak-setup.md`](docs/kindle-jailbreak-setup.md).)*
+*(For the classic workflow using OTA Storage Padding / MRPI / KUAL / AdBreak, see [`docs/kindle-jailbreak-setup.md`](docs/kindle-jailbreak-setup.md).)*
 
-#### Крок 2.2. Якщо Kindle УЖЕ має джейлбрейк
-Підключіть Kindle по USB і запустіть інсталятор із `--skip-wb2`:
+#### Step 2.2. If your Kindle is ALREADY jailbroken
+Connect your Kindle over USB and run the installer with `--skip-wb2`:
 
 ```bash
 sh scripts/install-to-kindle.sh \
   --skip-wb2 \
-  --server "http://<IP-СЕРВЕРА>:3080" \
+  --server "http://<SERVER-IP>:3080" \
   --key "<DASHBOARD_KEY>" \
   --width 1072 \
   --height 1448
 ```
 
-Далі:
-1. Безпечно витягніть (`Eject`) Kindle та відʼєднайте кабель.
-2. Переконайтеся, що Kindle підключений до Wi-Fi.
-3. У бібліотеці Kindle натисніть **`Kindle Dashboard (Auto)`** — дашборд запуститься у розумному режимі (1 хв від розетки, 5/15/30 хв RTC-сон від батареї).
+Then:
+1. Safely **Eject** your Kindle and unplug the USB cable.
+2. Ensure Wi-Fi is connected on the Kindle.
+3. In the Kindle Library, tap **`Kindle Dashboard (Auto)`** — it will refresh every 1 minute while plugged into wall power and automatically switch to 5 / 15 / 30 min RTC deep sleep on battery.
 
-> **Як вийти з дашборду назад у звичайний Kindle:** затисніть кнопку живлення на ~10–15 секунд до перезавантаження. Автостарту після ребуту немає, тому пристрій повернеться у звичайну бібліотеку.
-> **Важливо:** для постійного живлення вмикайте Kindle у звичайну **зарядку в розетці**, а не в USB компʼютера (компʼютер переводить Kindle в режим флешки і зупиняє скрипт).
+> **How to exit back to the normal Kindle UI:** Hold the power button for ~10–15 seconds to reboot. The dashboard does not autostart on boot, so your Kindle will return to its normal library.
+> **Power note:** For continuous desk operation, plug into a regular **wall USB charger**, not a computer (connecting to a computer switches the Kindle into USB Drive Mode and stops the dashboard).
 
-### Варіант Б — Без джейлбрейка (браузер Kindle)
-Відкрийте у вбудованому браузері Kindle `http://<IP-СЕРВЕРА>:3080/?key=<DASHBOARD_KEY>&w=1072&h=1448` та введіть `~ds` у пошуку Kindle, щоб тимчасово вимкнути заставку.
+### Option B — No Jailbreak (Built-in Kindle Browser)
+Open `http://<SERVER-IP>:3080/?key=<DASHBOARD_KEY>&w=1072&h=1448` in the Kindle's browser and type `~ds` in the Kindle search bar to temporarily disable the screensaver.
 
 ---
 
-## Основні змінні `.env`
+## Configuration (`.env`)
 
-| Змінна | За замовчуванням | Опис |
+| Variable | Default | Description |
 |---|---|---|
-| `HOST` / `PORT` | `127.0.0.1` / `3080` | Адреса та порт сервера (для LAN з Kindle ставте `HOST=0.0.0.0`) |
-| `DASHBOARD_KEY` | — | Read-only ключ для `/dashboard.png`, `/preview.svg`, `/` |
-| `PUSH_API_KEY` | — | Окремий Write-ключ для `POST /api/push-outages` і `/api/push-quotas` |
-| `WEATHER_LAT` / `WEATHER_LON` | `50.4501` / `30.5234` | Координати міста (Open-Meteo погода + AQI) |
-| `ALERT_REGION_NAME` / `ALERT_REGION_UID` | `м. Київ` / `31` | Основний регіон повітряної тривоги |
-| `ALERT_SECONDARY_REGION_NAME` | *(вимкнено)* | Опційна компактна друга плашка тривоги праворуч (напр. `Львівська область`) |
-| `OUTAGE_PROVIDER` / `OUTAGE_QUEUE` | `yasno` / `1.1` | `yasno` (Київ/Дніпро), `prykarpattia` (`svitlo.oe.if.ua`) або `manual` |
-| `DASHBOARD_BOTTOM_MODE` | `environment` | `environment` (Прогноз 3 дні + Повітря AQI) або `quotas` (AI-квоти) |
-| `USB_REFRESH_SEC` / `BAT_DAY_REFRESH_SEC` | `60` / `300` | Інтервали оновлення на зарядці (1 хв) та на батареї вдень (5 хв) |
-| `BAT_LOW_REFRESH_SEC` / `BAT_NIGHT_REFRESH_SEC` | `900` / `1800` | Інтервали при заряді `≤ 15%` (15 хв) та вночі `00:00–07:00` (30 хв) |
+| `HOST` / `PORT` | `127.0.0.1` / `3080` | Server bind host and port (use `HOST=0.0.0.0` for LAN access from Kindle) |
+| `DASHBOARD_KEY` | — | Read-only key for `/dashboard.png`, `/preview.svg`, `/` |
+| `PUSH_API_KEY` | — | Separate write-only key for `POST /api/push-outages` and `/api/push-quotas` |
+| `WEATHER_LAT` / `WEATHER_LON` | `50.4501` / `30.5234` | City coordinates for Open-Meteo weather & air quality |
+| `ALERT_REGION_NAME` / `ALERT_REGION_UID` | `м. Київ` / `31` | Primary air-raid alert region (Ukrainian name for `ubilling`, UID for `alerts.in.ua`) |
+| `ALERT_SECONDARY_REGION_NAME` | *(disabled)* | Optional compact secondary alert pill on the right (e.g. `Львівська область`) |
+| `OUTAGE_PROVIDER` / `OUTAGE_QUEUE` | `yasno` / `1.1` | `yasno` (Kyiv/Dnipro), `prykarpattia` (`svitlo.oe.if.ua`), or `manual` |
+| `DASHBOARD_BOTTOM_MODE` | `environment` | `environment` (3-day forecast + Air Quality) or `quotas` (AI quotas) |
+| `USB_REFRESH_SEC` / `BAT_DAY_REFRESH_SEC` | `60` / `300` | Refresh intervals on charger (1 min) and on battery daytime (5 min) |
+| `BAT_LOW_REFRESH_SEC` / `BAT_NIGHT_REFRESH_SEC` | `900` / `1800` | Battery intervals at `≤ 15%` charge (15 min) and overnight `00:00–07:00` (30 min) |
 
-## Діагностика
+## Troubleshooting
 
-- **Сервер:** `sudo systemctl status kindle-dash` / `journalctl -u kindle-dash -n 50`
-- **Kindle:** підключіть Kindle до компʼютера по USB і перегляньте `/Volumes/Kindle/extensions/kindledash/dash.log` (компактний лог стартів, помилок, Wi-Fi-відновлень і щогодинного статусу батареї).
+- **Server:** `sudo systemctl status kindle-dash` / `journalctl -u kindle-dash -n 50`
+- **Kindle:** Plug your Kindle into a computer via USB and inspect `/Volumes/Kindle/extensions/kindledash/dash.log` (bounded persistent log of startups, errors, Wi-Fi recoveries, power mode changes, and hourly battery heartbeats).
 
-## Ліцензія
+## License
 
 [MIT](LICENSE)

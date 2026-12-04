@@ -72,7 +72,7 @@ function checkWriteAuthorization(req: Request): { ok: true } | { ok: false; stat
   const fallbackKey = process.env.DASHBOARD_KEY?.trim() || "";
   const expectedKey = pushKey || fallbackKey;
 
-  // Fail-closed: ніколи не приймаємо POST-записи без налаштованого ключа
+  // Fail-closed: never accept POST writes without a configured key
   if (!expectedKey) {
     return {
       ok: false,
@@ -81,7 +81,7 @@ function checkWriteAuthorization(req: Request): { ok: true } | { ok: false; stat
     };
   }
 
-  // Тільки Authorization: Bearer (ніколи через ?key= у query string)
+  // Authorization: Bearer header only (never accept ?key= in query string for writes)
   const bearer = extractBearerToken(req);
   if (!bearer || !constantTimeEquals(bearer, expectedKey)) {
     return { ok: false, status: 401, message: "Unauthorized" };

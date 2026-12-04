@@ -5,15 +5,15 @@ import { parseAntigravityUsage } from "../src/collectors";
 import type { ProviderQuota } from "../src/types";
 
 /**
- * Ручний помічник для оновлення картки Gemini з виводу офіційної команди Antigravity CLI:
+ * Manual helper to update the Gemini quota card from the official Antigravity CLI output:
  *
  *   agy -p /usage --output-format json | bun run scripts/sync-gemini-usage.ts
- *   # або:
+ *   # or:
  *   agy -p "/usage" | bun run scripts/sync-gemini-usage.ts
  *
- * Працює строго за ручним запуском користувача (без фонового автополлінгу Antigravity).
- * Якщо задано DASH_SERVER_URL і PUSH_API_KEY — пушить квоту на Raspberry Pi;
- * інакше зберігає локальний знімок у ~/.cache/kindle-dash/gemini-usage.json.
+ * Designed strictly for manual user invocation (no background polling of Antigravity).
+ * If DASH_SERVER_URL and PUSH_API_KEY are set, pushes the snapshot to the dashboard server;
+ * otherwise saves a local snapshot to ~/.cache/kindle-dash/gemini-usage.json.
  */
 async function main(): Promise<void> {
   const stdinText = await new Response(Bun.stdin.stream()).text();

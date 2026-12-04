@@ -15,14 +15,14 @@ import type {
 
 const KYIV_TZ = "Europe/Kyiv";
 
-// --- Детермінований розбір часу в Europe/Kyiv без toLocaleString-парсингу ---
+// --- Deterministic Europe/Kyiv time parsing without toLocaleString parsing ---
 export interface KyivClock {
   year: string;
   month: string;
   day: string;
   hour: number;
   minute: number;
-  weekdayIdx: number; // 0 = нд .. 6 = сб
+  weekdayIdx: number; // 0 = Sun .. 6 = Sat
 }
 
 const WEEKDAY_EN_MAP: Record<string, number> = {
@@ -133,7 +133,7 @@ export function computeAdaptiveRefreshSec(
   return daySec;
 }
 
-// --- Універсальний Stale-While-Revalidate кеш з Backoff для 429 ---
+// --- Universal Stale-While-Revalidate cache with 429 backoff ---
 export class HttpRateLimitError extends Error {
   constructor(
     message: string,
@@ -199,7 +199,7 @@ async function withSwrCache<T extends { staleReason?: string }>(
   };
   cacheStore.set(key, slot);
 
-  // Свіжий кеш або активне вікно backoff (навіть при холодному старті)
+  // Fresh cache or active backoff window (even on cold start)
   if (slot.value && nowMs < Math.max(slot.fetchedAtMs + ttlMs, slot.nextAllowedAtMs)) {
     if (nowMs < slot.nextAllowedAtMs && nowMs >= slot.fetchedAtMs + ttlMs) {
       const errSuffix = slot.lastError ? ` (${slot.lastError.slice(0, 22)})` : "";
@@ -251,7 +251,7 @@ async function withSwrCache<T extends { staleReason?: string }>(
   return slot.inFlight;
 }
 
-// --- Словник пам'ятних дат (MM-DD) ---
+// --- Notable dates dictionary (MM-DD) ---
 const UA_DAYS: Record<string, string[]> = {
   "01-22": ["День Соборності України"],
   "02-20": ["День Героїв Небесної Сотні"],
@@ -424,7 +424,7 @@ export async function fetchAirQuality(): Promise<AirQualityStatus> {
 function parseAlertSinceText(changed: unknown): string | undefined {
   if (typeof changed !== "string" || !changed.trim()) return undefined;
   const trimmed = changed.trim();
-  // Якщо є явний timezone offset або Z — конвертуємо в Europe/Kyiv
+  // If an explicit timezone offset or Z is present, convert to Europe/Kyiv
   if (/[zZ]|[+-]\d{2}:?\d{2}$/.test(trimmed)) {
     const ms = Date.parse(trimmed);
     if (Number.isFinite(ms)) return formatKyivHHMM(ms);
@@ -491,7 +491,7 @@ function lookupUbillingRegion(
   regionName: string,
 ): { alertnow?: unknown; changed?: unknown } | undefined {
   if (states[regionName]) return states[regionName];
-  // Допускаємо тільки точний синонім міста Київ (ніколи не плутаємо з Київською областю)
+  // Only allow exact Kyiv city synonyms (never confuse with Kyiv Oblast)
   if (regionName === "м. Київ" && states["Київ"]) return states["Київ"];
   if (regionName === "Київ" && states["м. Київ"]) return states["м. Київ"];
   return undefined;
@@ -524,7 +524,7 @@ async function fetchRegionAlertStatus(
         try {
           return await fetchAlertFromAlertsInUa(token, uid, regionName);
         } catch (primaryErr) {
-          // Резервний публічний канал ubilling при збої alerts.in.ua
+          // Fallback to public ubilling feed if alerts.in.ua fails
           try {
             return await fetchAlertFromUbilling(regionName);
           } catch (fallbackErr) {
@@ -635,8 +635,8 @@ export function parseOeIfIntervals(
     const rawEndMin = parseClockMinutes(item.to);
     if (startMin === null || rawEndMin === null) continue;
 
-    // Якщо інтервал закінчується о "00:00" після старту (напр. 22:00..00:00) — це кінець доби (1440)
-    // Якщо 00:00..00:00 — порожній інтервал, пропускаємо (не трактуємо як 24-год блекаут)
+    // If an interval ends at "00:00" after start (e.g. 22:00..00:00), treat it as end of day (1440)
+    // If 00:00..00:00, skip empty interval (do not treat as a 24-hour blackout)
     const endMin = rawEndMin === 0 && startMin > 0 ? 1440 : rawEndMin;
     if (endMin <= startMin) continue;
 
@@ -748,7 +748,7 @@ export async function fetchOutages(now: Date): Promise<OutageSchedule> {
         const todayKyiv = `${clk.day}.${clk.month}.${clk.year}`;
         let directFailureReason = "";
 
-        // Спроба 1: прямий GET за чергою
+        // Attempt 1: direct GET by queue
         const directRes = await fetch(
           `https://be-svitlo.oe.if.ua/schedule-by-queue?queue=${encodeURIComponent(queue)}`,
           { headers: oeHeaders, signal: AbortSignal.timeout(8000) },
@@ -798,7 +798,7 @@ export async function fetchOutages(now: Date): Promise<OutageSchedule> {
           directFailureReason = `OE IF HTTP ${directRes.status}`;
         }
 
-        // Спроба 2: резервний POST /schedule-by-search за особовим рахунком (якщо задано OE_IF_ACCOUNT_NUMBER)
+        // Attempt 2: fallback POST /schedule-by-search using account number (if OE_IF_ACCOUNT_NUMBER is set)
         const accountNumber = process.env.OE_IF_ACCOUNT_NUMBER?.trim();
         if (accountNumber) {
           const body = new URLSearchParams({ accountNumber, userSearchChoice: "pacc" });
@@ -940,19 +940,19 @@ export async function fetchOutages(now: Date): Promise<OutageSchedule> {
     },
   );
 
-  // Ніколи не перезаписуємо статус помилки на "без відключень"
+  // Never overwrite an error status with "no outages"
   if (cached.loadFailed) {
     return cached;
   }
 
-  // Завжди перераховуємо підпис "вимкнуть / увімкнуть" відносно поточного часу рендеру
+  // Always recompute the next power transition label relative to the current render time
   return {
     ...cached,
     statusText: computeOutageSummary(cached.halfHours, now),
   };
 }
 
-// --- Зовнішній пуш квот (з Mac / локального агента) ---
+// --- External quota push (from Mac / local agent) ---
 let pushedQuotas: {
   left?: { quota: ProviderQuota; atMs: number };
   right?: { quota: ProviderQuota; atMs: number };
@@ -1201,8 +1201,8 @@ function normalizeResetIso(raw: unknown): string {
 }
 
 /**
- * Розбирає вивід `agy -p /usage --output-format json` або TSV-вивід `agy -p "/usage"`
- * і повертає 5-годинне + тижневе вікна Gemini Models (інвертуючи remaining -> usedPct).
+ * Parses `agy -p /usage --output-format json` or TSV output from `agy -p "/usage"`
+ * and returns the 5-hour + weekly Gemini Models windows (inverting remaining -> usedPct).
  */
 export function parseAntigravityUsage(rawText: string): QuotaWindow[] {
   const trimmed = rawText.trim();
@@ -1211,7 +1211,7 @@ export function parseAntigravityUsage(rawText: string): QuotaWindow[] {
   let win5h: QuotaWindow | undefined;
   let winWeekly: QuotaWindow | undefined;
 
-  // 1. Спроба JSON (`agy -p /usage --output-format json`)
+  // 1. Try JSON (`agy -p /usage --output-format json`)
   if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
     try {
       const parsed = JSON.parse(trimmed) as {
@@ -1221,7 +1221,7 @@ export function parseAntigravityUsage(rawText: string): QuotaWindow[] {
         windows?: QuotaWindow[];
       };
 
-      // Якщо файл уже містить нормалізований ProviderQuota ({ windows: [...] })
+      // If the file already contains a normalized ProviderQuota ({ windows: [...] })
       if (Array.isArray(parsed.windows) && parsed.windows.length > 0) {
         return parsed.windows.slice(0, 2);
       }
@@ -1241,7 +1241,7 @@ export function parseAntigravityUsage(rawText: string): QuotaWindow[] {
           const bName = (bucket.displayName || bucket.display_name || "").toLowerCase();
           const bWin = (bucket.window || "").toLowerCase();
 
-          // Ігноруємо 3p та окремий Argon, якщо є основна група Gemini Models
+          // Ignore 3p and standalone Argon buckets when the main Gemini Models group exists
           if (bId.startsWith("3p-") || bId.includes("argon") || isArgonGroup) continue;
           const isGemini = bId.startsWith("gemini-") || gName.includes("gemini");
           if (!isGemini) continue;
@@ -1263,7 +1263,7 @@ export function parseAntigravityUsage(rawText: string): QuotaWindow[] {
             bucket.remaining?.remainingFraction ??
             bucket.remaining?.remaining_fraction;
 
-          // proto3 JSON опускає 0 (вичерпана квота), коли resetTime присутній і !disabled
+          // proto3 JSON omits 0 (exhausted quota) when resetTime is present and !disabled
           const rem =
             typeof rawRem === "number" && Number.isFinite(rawRem)
               ? Math.max(0, Math.min(1, rawRem))
@@ -1281,11 +1281,11 @@ export function parseAntigravityUsage(rawText: string): QuotaWindow[] {
         }
       }
     } catch {
-      // Перейдемо до TSV-парсера нижче
+      // Fall through to the TSV parser below
     }
   }
 
-  // 2. Fallback: TSV-вивід (`agy -p "/usage"`)
+  // 2. Fallback: TSV output (`agy -p "/usage"`)
   if (!win5h && !winWeekly) {
     for (const rawLine of trimmed.split(/\r?\n/)) {
       const line = rawLine.trim();
@@ -1330,7 +1330,7 @@ export async function fetchGeminiQuota(): Promise<ProviderQuota> {
     };
   }
 
-  // Читаємо локальний файл-знімок (оновлюється користувачем вручну через `agy -p /usage` — без автополлінгу)
+  // Read local snapshot file (updated manually by the user via `agy -p /usage` — no auto-polling)
   const filePath =
     process.env.GEMINI_USAGE_FILE?.trim() ||
     join(homedir(), ".cache", "kindle-dash", "gemini-usage.json");
