@@ -1,5 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import {
+  computeAdaptiveRefreshSec,
   fetchAirQuality,
   fetchAlertStatus,
   fetchClaudeQuota,
@@ -206,9 +207,20 @@ function resolveBottomMode(): DashboardBottomMode {
   return raw === "quotas" ? "quotas" : "environment";
 }
 
-async function assembleData(batteryPct: number | null, charging: boolean): Promise<DashboardData> {
+async function assembleData(
+  batteryPct: number | null,
+  charging: boolean,
+  explicitRefreshSec: number | null,
+  autoMode: boolean,
+): Promise<DashboardData> {
   const now = new Date();
   const bottomMode = resolveBottomMode();
+  const refreshIntervalSec =
+    explicitRefreshSec !== null
+      ? explicitRefreshSec
+      : autoMode || batteryPct !== null
+        ? computeAdaptiveRefreshSec(now, batteryPct, charging)
+        : null;
 
   if (bottomMode === "quotas") {
     const [weather, alert, secondaryAlert, outages, leftQuota, rightQuota] = await Promise.all([
@@ -223,6 +235,7 @@ async function assembleData(batteryPct: number | null, charging: boolean): Promi
       now,
       batteryPct,
       charging,
+      refreshIntervalSec,
       holidaysText: getHolidaysForDate(now),
       weather,
       alert,
@@ -246,6 +259,7 @@ async function assembleData(batteryPct: number | null, charging: boolean): Promi
     now,
     batteryPct,
     charging,
+    refreshIntervalSec,
     holidaysText: getHolidaysForDate(now),
     weather,
     airQuality,
@@ -337,23 +351,36 @@ export async function handleRequest(req: Request): Promise<Response> {
   const h = parseBoundedInt(url.searchParams.get("h"), defaultH, 400, 3200);
   const batteryPct = parseBatteryParam(url.searchParams.get("bat"));
   const charging = url.searchParams.get("chg") === "1";
+  const autoMode = url.searchParams.get("auto") === "1";
+  const rawInt = url.searchParams.get("int");
+  const explicitRefreshSec =
+    rawInt !== null && rawInt.trim() !== ""
+      ? parseBoundedInt(rawInt, 300, 30, 14400)
+      : null;
 
   if (url.pathname === "/preview.svg") {
-    const data = await assembleData(batteryPct, charging);
-    return new Response(buildDashboardSvg(data, w, h), {
-      headers: { "Content-Type": "image/svg+xml; charset=utf-8", ...NO_CACHE_HEADERS },
-    });
+    const data = await assembleData(batteryPct, charging, explicitRefreshSec, autoMode);
+    const headers: Record<string, string> = {
+      "Content-Type": "image/svg+xml; charset=utf-8",
+      ...NO_CACHE_HEADERS,
+    };
+    if (data.refreshIntervalSec) {
+      headers["X-Refresh-Sec"] = String(data.refreshIntervalSec);
+    }
+    return new Response(buildDashboardSvg(data, w, h), { headers });
   }
 
   if (url.pathname === "/dashboard.png") {
-    const data = await assembleData(batteryPct, charging);
+    const data = await assembleData(batteryPct, charging, explicitRefreshSec, autoMode);
     const png = await renderKindlePng(data, w, h);
-    return new Response(new Uint8Array(png), {
-      headers: {
-        "Content-Type": "image/png",
-        ...NO_CACHE_HEADERS,
-      },
-    });
+    const headers: Record<string, string> = {
+      "Content-Type": "image/png",
+      ...NO_CACHE_HEADERS,
+    };
+    if (data.refreshIntervalSec) {
+      headers["X-Refresh-Sec"] = String(data.refreshIntervalSec);
+    }
+    return new Response(new Uint8Array(png), { headers });
   }
 
   if (url.pathname === "/") {

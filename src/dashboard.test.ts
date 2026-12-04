@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import sharp from "sharp";
 import {
+  computeAdaptiveRefreshSec,
   computeOutageSummary,
   computePowerHours,
   formatOutageHoursSummary,
@@ -573,5 +574,54 @@ describe("Autonomous widgets: Forecast 3d, Air Quality & Tomorrow Outages", () =
       1448,
     );
     expect(unknownSvg).toContain("невідомо");
+  });
+
+  test("computeAdaptiveRefreshSec picks 60s charging, 300s day, 900s low battery, 1800s Kyiv night", () => {
+    const kyivDay = new Date("2026-12-04T14:00:00+02:00");
+    const kyivNight = new Date("2026-12-04T03:00:00+02:00");
+
+    expect(computeAdaptiveRefreshSec(kyivDay, 80, true)).toBe(60);
+    expect(computeAdaptiveRefreshSec(kyivNight, 10, true)).toBe(60);
+    expect(computeAdaptiveRefreshSec(kyivDay, 80, false)).toBe(300);
+    expect(computeAdaptiveRefreshSec(kyivDay, 15, false)).toBe(900);
+    expect(computeAdaptiveRefreshSec(kyivNight, 80, false)).toBe(1800);
+  });
+
+  test("renders refresh mode pill under clock only when on battery (>60s) and hides it when charging", () => {
+    const bat5Svg = buildDashboardSvg(
+      makeSampleData({
+        bottomMode: "environment",
+        charging: false,
+        batteryPct: 72,
+        refreshIntervalSec: 300,
+      }),
+      1072,
+      1448,
+    );
+    expect(bat5Svg).toContain("оновлення кожні 5 хв");
+
+    const bat30Svg = buildDashboardSvg(
+      makeSampleData({
+        bottomMode: "environment",
+        charging: false,
+        batteryPct: 60,
+        refreshIntervalSec: 1800,
+      }),
+      1072,
+      1448,
+    );
+    expect(bat30Svg).toContain("оновлення кожні 30 хв");
+
+    const chargingSvg = buildDashboardSvg(
+      makeSampleData({
+        bottomMode: "environment",
+        charging: true,
+        batteryPct: 84,
+        refreshIntervalSec: 60,
+      }),
+      1072,
+      1448,
+    );
+    expect(chargingSvg).not.toContain("оновлення кожні");
   });
 });

@@ -791,12 +791,33 @@ export function buildDashboardSvg(
         ${renderAirQualityCard(308, bottomCardY, 274, bottomCardH, data.airQuality, data.weather)}
       `;
 
+  const refreshBadgeSvg = (() => {
+    const sec = data.refreshIntervalSec;
+    if (data.charging || !sec || !Number.isFinite(sec) || sec <= 60) return "";
+    const mins = Math.max(1, Math.round(sec / 60));
+    const label = mins >= 60 && mins % 60 === 0
+      ? mins === 60
+        ? "оновлення щогодини"
+        : `оновлення кожні ${mins / 60} год`
+      : `оновлення кожні ${mins} хв`;
+    const pillW = Math.min(260, Math.max(144, Math.round(label.length * 7.8 + 36)));
+    return `
+      <rect x="38" y="113" width="${pillW}" height="21" rx="10.5" fill="#323232" stroke="#585858" stroke-width="1"/>
+      <g transform="translate(50, 123.5)">
+        <path d="M 3.2,-2.2 A 3.8,3.8 0 1 0 3.7,1.4" fill="none" stroke="#D4D4D4" stroke-width="1.35" stroke-linecap="round"/>
+        <polyline points="1.4,-2.3 3.7,-2.4 3.4,-0.2" fill="none" stroke="#D4D4D4" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+      </g>
+      <text x="60" y="127.5" font-family="${FONT_STACK}" font-size="11.5" font-weight="600" fill="#DCDCDC">${esc(label)}</text>
+    `;
+  })();
+
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 ${virtualHeight}" width="600" height="${virtualHeight}">
     <rect x="0" y="0" width="600" height="${virtualHeight}" fill="#DCDCDC"/>
 
     <!-- 1. Темний хедер -->
     <rect x="18" y="16" width="564" height="166" rx="18" fill="#1F1F1F"/>
     <text x="38" y="102" font-family="${FONT_STACK}" font-size="82" font-weight="800" letter-spacing="-2" fill="#F5F5F5">${esc(timeStr)}</text>
+    ${refreshBadgeSvg}
 
     <text x="560" y="72" text-anchor="end" font-family="${FONT_STACK}" font-size="44" font-weight="700" fill="#F5F5F5">${esc(tempStr)}</text>
     <text x="560" y="99" text-anchor="end" font-family="${FONT_STACK}" font-size="15.5" font-weight="500" fill="#BDBDBD">${esc(truncateText(data.weather.description, 24))}</text>

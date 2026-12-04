@@ -8,7 +8,9 @@ HEIGHT="800"
 
 USB_REFRESH_SEC=60
 RTC_REFRESH_SEC=300
-# Повна інверсія E-Ink (очищення ghosting) приблизно раз на 15 хв в обох режимах
+BAT_FALLBACK_REFRESH_SEC=300
+# Повна інверсія E-Ink (очищення ghosting) не частіше ніж раз на 15 хв (900 сек)
+FULL_FLASH_INTERVAL_SEC=900
 RTC_FULL_FLASH_EVERY=3
 USB_FULL_FLASH_EVERY=15
 
@@ -73,13 +75,13 @@ get_battery() {
       [ -n "$VAL" ] && echo "$VAL" && return
     fi
   done
-  if [ "$CURRENT_POWER_MODE" != "rtc" ] && command -v lipc-get-prop >/dev/null 2>&1; then
+  if [ "$CURRENT_POWER_MODE" = "usb" ] && command -v lipc-get-prop >/dev/null 2>&1; then
     lipc-get-prop com.lab126.powerd battLevel 2>/dev/null | tr -dc '0-9'
   fi
 }
 
 get_charging() {
-  # Спершу sysfs (працює навіть коли powerd зупинений у RTC-режимі)
+  # Спершу sysfs (працює навіть коли powerd зупинений у RTC/auto-режимі)
   for st in /sys/class/power_supply/*bat*/status /sys/class/power_supply/battery/status /sys/class/power_supply/max77696-battery/status; do
     if [ -r "$st" ]; then
       case "$(cat "$st" 2>/dev/null)" in
@@ -100,7 +102,7 @@ get_charging() {
       return
     fi
   done
-  if [ "$CURRENT_POWER_MODE" != "rtc" ] && command -v lipc-get-prop >/dev/null 2>&1; then
+  if [ "$CURRENT_POWER_MODE" = "usb" ] && command -v lipc-get-prop >/dev/null 2>&1; then
     CHG=$(lipc-get-prop com.lab126.powerd isCharging 2>/dev/null | tr -dc '0-9')
     [ "$CHG" = "1" ] && echo "1" && return
   fi
@@ -148,7 +150,7 @@ prepare_screen() {
 
   stop_service framework
   stop_service lab126_gui
-  if [ "$POWER_MODE" = "rtc" ]; then
+  if [ "$POWER_MODE" = "rtc" ] || [ "$POWER_MODE" = "auto" ]; then
     stop_service powerd
   fi
 }
@@ -347,21 +349,50 @@ suspend_rtc() {
 fetch_dashboard_png() {
   URL="$1"
   OUT="$2"
+  HDR="$3"
   if [ -z "$CURL_BIN" ]; then
     log_msg "ERROR: curl binary not found"
     return 1
   fi
 
+  rm -f "$HDR"
   if [ -f "$CA_CERT" ]; then
     "$CURL_BIN" -sS --fail --connect-timeout 8 --max-time 20 \
       --cacert "$CA_CERT" \
+      -D "$HDR" \
       -H "Authorization: Bearer ${DASH_KEY}" \
       "$URL" -o "$OUT"
   else
     "$CURL_BIN" -sS --fail --connect-timeout 8 --max-time 20 \
+      -D "$HDR" \
       -H "Authorization: Bearer ${DASH_KEY}" \
       "$URL" -o "$OUT"
   fi
+}
+
+parse_refresh_header() {
+  HDR_FILE="$1"
+  [ -f "$HDR_FILE" ] || return 1
+  VAL=$(grep -i '^x-refresh-sec:' "$HDR_FILE" 2>/dev/null | tail -n 1 | tr -dc '0-9')
+  if [ -n "$VAL" ] && [ "$VAL" -ge 30 ] && [ "$VAL" -le 14400 ] 2>/dev/null; then
+    echo "$VAL"
+    return 0
+  fi
+  return 1
+}
+
+fallback_refresh_sec() {
+  CHG_VAL="$1"
+  BAT_VAL="$2"
+  if [ "$CHG_VAL" = "1" ]; then
+    echo "$USB_REFRESH_SEC"
+    return
+  fi
+  if [ -n "$BAT_VAL" ] && [ "$BAT_VAL" -le 15 ] 2>/dev/null; then
+    echo 900
+    return
+  fi
+  echo "$BAT_FALLBACK_REFRESH_SEC"
 }
 
 run_loop() {
@@ -374,56 +405,86 @@ run_loop() {
   sleep 2
   STEP=0
   CONSECUTIVE_FAILS=0
-
-  if [ "$CURRENT_POWER_MODE" = "rtc" ]; then
-    FLASH_EVERY="$RTC_FULL_FLASH_EVERY"
-    HEARTBEAT_EVERY=12
-  else
-    FLASH_EVERY="$USB_FULL_FLASH_EVERY"
-    HEARTBEAT_EVERY=60
-  fi
+  LAST_FULL_FLASH=0
+  LAST_HEARTBEAT=0
+  LAST_LOGGED_MODE=""
 
   while true; do
     if [ "$CURRENT_POWER_MODE" = "usb" ]; then
       keep_awake_usb
     fi
 
-    if wait_for_wifi; then
-      BAT=$(get_battery)
-      CHG=$(get_charging)
-      URL="${DASH_BASE_URL}/dashboard.png?w=${WIDTH}&h=${HEIGHT}&bat=${BAT}&chg=${CHG}"
+    BAT=$(get_battery)
+    CHG=$(get_charging)
+    NEXT_SEC=""
 
-      if fetch_dashboard_png "$URL" "${TMP_PNG}.new"; then
+    if wait_for_wifi; then
+      if [ "$CURRENT_POWER_MODE" = "auto" ]; then
+        URL="${DASH_BASE_URL}/dashboard.png?w=${WIDTH}&h=${HEIGHT}&bat=${BAT}&chg=${CHG}&auto=1"
+      elif [ "$CURRENT_POWER_MODE" = "rtc" ]; then
+        URL="${DASH_BASE_URL}/dashboard.png?w=${WIDTH}&h=${HEIGHT}&bat=${BAT}&chg=${CHG}&int=${RTC_REFRESH_SEC}"
+      else
+        URL="${DASH_BASE_URL}/dashboard.png?w=${WIDTH}&h=${HEIGHT}&bat=${BAT}&chg=${CHG}&int=${USB_REFRESH_SEC}"
+      fi
+
+      if fetch_dashboard_png "$URL" "${TMP_PNG}.new" "${TMP_PNG}.hdr"; then
         mv "${TMP_PNG}.new" "$TMP_PNG"
-        if [ $((STEP % FLASH_EVERY)) -eq 0 ]; then
+        NOW_S=$(date +%s 2>/dev/null || echo 0)
+
+        # Повна інверсія E-Ink за часом (>= 15 хв), а не за кроками — усуває зайві флеші при 1-хв оновленні
+        if [ "$STEP" -eq 0 ] || [ "$NOW_S" -eq 0 ] || [ $((NOW_S - LAST_FULL_FLASH)) -ge "$FULL_FLASH_INTERVAL_SEC" ]; then
           draw_png "full"
+          LAST_FULL_FLASH="$NOW_S"
         else
           draw_png "partial"
         fi
+
+        if [ "$CURRENT_POWER_MODE" = "auto" ]; then
+          NEXT_SEC=$(parse_refresh_header "${TMP_PNG}.hdr" 2>/dev/null || true)
+        fi
+        rm -f "${TMP_PNG}.hdr"
+
         if [ "$CONSECUTIVE_FAILS" -gt 0 ]; then
-          log_msg "INFO: recovered after ${CONSECUTIVE_FAILS} failures (bat=${BAT}%, chg=${CHG})"
-        elif [ $((STEP % HEARTBEAT_EVERY)) -eq 0 ]; then
-          log_msg "INFO: alive step=${STEP} bat=${BAT}% chg=${CHG}"
+          log_msg "INFO: recovered after ${CONSECUTIVE_FAILS} failures (bat=${BAT}%, chg=${CHG}, next=${NEXT_SEC:-fallback}s)"
+          LAST_HEARTBEAT="$NOW_S"
+        elif [ "$STEP" -eq 0 ] || [ $((NOW_S - LAST_HEARTBEAT)) -ge 3600 ]; then
+          log_msg "INFO: alive step=${STEP} bat=${BAT}% chg=${CHG} next=${NEXT_SEC:-fallback}s"
+          LAST_HEARTBEAT="$NOW_S"
         fi
         CONSECUTIVE_FAILS=0
         STEP=$((STEP + 1))
       else
-        rm -f "${TMP_PNG}.new"
+        rm -f "${TMP_PNG}.new" "${TMP_PNG}.hdr"
         CONSECUTIVE_FAILS=$((CONSECUTIVE_FAILS + 1))
-        log_msg "WARN: failed to fetch dashboard PNG (fails=${CONSECUTIVE_FAILS}, bat=${BAT}%)"
+        log_msg "WARN: failed to fetch dashboard PNG (fails=${CONSECUTIVE_FAILS}, bat=${BAT}%, chg=${CHG})"
         if [ $((CONSECUTIVE_FAILS % 3)) -eq 0 ]; then
           reset_wifi
         fi
       fi
     else
       CONSECUTIVE_FAILS=$((CONSECUTIVE_FAILS + 1))
-      log_msg "WARN: Wi-Fi did not connect within timeout (fails=${CONSECUTIVE_FAILS})"
+      log_msg "WARN: Wi-Fi did not connect within timeout (fails=${CONSECUTIVE_FAILS}, bat=${BAT}%, chg=${CHG})"
       if [ $((CONSECUTIVE_FAILS % 2)) -eq 0 ]; then
         reset_wifi
       fi
     fi
 
-    if [ "$CURRENT_POWER_MODE" = "rtc" ]; then
+    if [ "$CURRENT_POWER_MODE" = "auto" ]; then
+      CHG_AFTER=$(get_charging)
+      [ -z "$NEXT_SEC" ] && NEXT_SEC=$(fallback_refresh_sec "$CHG_AFTER" "$BAT")
+      CUR_MODE_TAG="chg=${CHG_AFTER}:sec=${NEXT_SEC}"
+      if [ "$CUR_MODE_TAG" != "$LAST_LOGGED_MODE" ]; then
+        log_msg "INFO: power mode ${CUR_MODE_TAG} bat=${BAT}%"
+        LAST_LOGGED_MODE="$CUR_MODE_TAG"
+      fi
+
+      if [ "$CHG_AFTER" = "1" ]; then
+        NEXT_SLEEP=$(calc_aligned_sleep "$NEXT_SEC" 1)
+        sleep "$NEXT_SLEEP"
+      else
+        suspend_rtc "$NEXT_SEC"
+      fi
+    elif [ "$CURRENT_POWER_MODE" = "rtc" ]; then
       suspend_rtc "$RTC_REFRESH_SEC"
     else
       NEXT_SLEEP=$(calc_aligned_sleep "$USB_REFRESH_SEC" 1)
@@ -445,13 +506,20 @@ stop_existing() {
 }
 
 case "$1" in
-  start-rtc)
+  start-auto|start-rtc)
+    stop_existing
+    (/bin/sh "$0" daemon-auto </dev/null >>"$LOG_FILE" 2>&1 &)
+    ;;
+  start-rtc-fixed)
     stop_existing
     (/bin/sh "$0" daemon-rtc </dev/null >>"$LOG_FILE" 2>&1 &)
     ;;
   start-usb|start)
     stop_existing
     (/bin/sh "$0" daemon-usb </dev/null >>"$LOG_FILE" 2>&1 &)
+    ;;
+  daemon-auto)
+    run_loop "auto"
     ;;
   daemon-rtc)
     run_loop "rtc"
@@ -465,7 +533,7 @@ case "$1" in
     log_msg "Stopped kindledash and restored Kindle UI"
     ;;
   *)
-    echo "Usage: sh $0 {start-rtc|start-usb|stop}"
+    echo "Usage: sh $0 {start-auto|start-rtc|start-usb|stop}"
     exit 1
     ;;
 esac

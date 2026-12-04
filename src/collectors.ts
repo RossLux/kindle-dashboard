@@ -90,6 +90,49 @@ export function getKyivDateOffset(
   };
 }
 
+function readEnvInt(name: string, fallback: number, min: number, max: number): number {
+  const raw = process.env[name]?.trim();
+  if (!raw) return fallback;
+  const num = Number(raw);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(num)));
+}
+
+export function isKyivNightHour(hour: number, startHour: number, endHour: number): boolean {
+  if (startHour === endHour) return false;
+  if (startHour < endHour) {
+    return hour >= startHour && hour < endHour;
+  }
+  return hour >= startHour || hour < endHour;
+}
+
+export function computeAdaptiveRefreshSec(
+  now: Date,
+  batteryPct: number | null,
+  charging: boolean,
+): number {
+  const usbSec = readEnvInt("USB_REFRESH_SEC", 60, 30, 3600);
+  if (charging) {
+    return usbSec;
+  }
+
+  const daySec = readEnvInt("BAT_DAY_REFRESH_SEC", 300, 60, 7200);
+  const lowSec = readEnvInt("BAT_LOW_REFRESH_SEC", 900, 60, 7200);
+  const nightSec = readEnvInt("BAT_NIGHT_REFRESH_SEC", 1800, 60, 14400);
+  const nightStart = readEnvInt("NIGHT_START_HOUR", 0, 0, 23);
+  const nightEnd = readEnvInt("NIGHT_END_HOUR", 7, 0, 23);
+  const lowBatPct = readEnvInt("LOW_BATTERY_PCT", 15, 1, 50);
+
+  const hour = getKyivClock(now).hour;
+  if (isKyivNightHour(hour, nightStart, nightEnd)) {
+    return nightSec;
+  }
+  if (batteryPct !== null && Number.isFinite(batteryPct) && batteryPct <= lowBatPct) {
+    return lowSec;
+  }
+  return daySec;
+}
+
 // --- Універсальний Stale-While-Revalidate кеш з Backoff для 429 ---
 export class HttpRateLimitError extends Error {
   constructor(

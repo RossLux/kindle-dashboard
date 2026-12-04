@@ -71,6 +71,7 @@ export interface DashboardData {
   now: Date;
   batteryPct: number | null;
   charging: boolean;
+  refreshIntervalSec?: number | null;
   holidaysText: string;
   weather: WeatherStatus;
   airQuality?: AirQualityStatus;
