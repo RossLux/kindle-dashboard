@@ -268,6 +268,7 @@ export interface UiStrings {
   outageEmergencyNoSchedule: string;
   outageWaitingSchedule: string;
   outageYasnoBuilding: string;
+  outageNoScheduleDate: (dateLabel: string) => string;
   outageLoadFailed: string;
 
   forecastTitle: string;
@@ -354,6 +355,7 @@ const STRINGS_EN: UiStrings = {
   outageEmergencyNoSchedule: "Emergency outages (no schedule)",
   outageWaitingSchedule: "waiting for schedule",
   outageYasnoBuilding: "YASNO building schedule",
+  outageNoScheduleDate: (dateLabel) => `No schedule published for ${dateLabel}`,
   outageLoadFailed: "schedule load failed",
 
   forecastTitle: "Forecast",
@@ -440,6 +442,7 @@ const STRINGS_UK: UiStrings = {
   outageEmergencyNoSchedule: "Екстрені відключення (без графіка)",
   outageWaitingSchedule: "очікує графік",
   outageYasnoBuilding: "YASNO формує графік",
+  outageNoScheduleDate: (dateLabel) => `Графік на ${dateLabel} ще не опубліковано`,
   outageLoadFailed: "збій завантаження графіка",
 
   forecastTitle: "Прогноз",

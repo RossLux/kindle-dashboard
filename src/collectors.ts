@@ -741,6 +741,71 @@ export async function fetchOutages(
     5 * 60_000,
     async () => {
       if (provider === "prykarpattia") {
+        type OeIfDayRecord = {
+          eventDate?: string;
+          queues?: Record<string, Array<{ from: string; to: string; status: number }>>;
+        };
+        const buildOeIfScheduleResult = (
+          records: OeIfDayRecord[],
+          targetQueue: string,
+          todayKyiv: string,
+        ): OutageSchedule | null => {
+          const dayRecord = records.find((d) => d.eventDate === todayKyiv);
+          const queueIntervals = dayRecord?.queues?.[targetQueue];
+          if (!Array.isArray(queueIntervals)) return null;
+          const halfHours = parseOeIfIntervals(queueIntervals);
+          const tomorrowRecord = records.find((d) => d.eventDate === tomorrowInfo.ddmmyyyy);
+          const tomorrowIntervals = tomorrowRecord?.queues?.[targetQueue];
+          let tomorrow: OutageTomorrow | null = null;
+          if (Array.isArray(tomorrowIntervals)) {
+            const tomorrowHalfHours = parseOeIfIntervals(tomorrowIntervals);
+            tomorrow = {
+              dateLabel: tomorrowInfo.ddmm,
+              halfHours: tomorrowHalfHours,
+              statusText: formatOutageHoursSummary(tomorrowHalfHours, lang),
+            };
+          }
+          return {
+            queue: targetQueue,
+            halfHours,
+            statusText: computeOutageSummary(halfHours, now, lang),
+            tomorrow,
+            loadFailed: false,
+          };
+        };
+        const buildOeIfUnpublishedResult = (
+          records: OeIfDayRecord[],
+          targetQueue: string,
+          todayKyiv: string,
+        ): OutageSchedule => {
+          if (manualOutageOverride && manualOutageOverride.kyivDate === todayKey) {
+            return {
+              ...manualOutageOverride.schedule,
+              loadFailed: false,
+              staleReason: t.staleManualCache(formatKyivHHMM(manualOutageOverride.updatedAtMs)),
+            };
+          }
+          const tomorrowRecord = records.find((d) => d.eventDate === tomorrowInfo.ddmmyyyy);
+          const tomorrowIntervals = tomorrowRecord?.queues?.[targetQueue];
+          let tomorrow: OutageTomorrow | null = null;
+          if (Array.isArray(tomorrowIntervals)) {
+            const tomorrowHalfHours = parseOeIfIntervals(tomorrowIntervals);
+            tomorrow = {
+              dateLabel: tomorrowInfo.ddmm,
+              halfHours: tomorrowHalfHours,
+              statusText: formatOutageHoursSummary(tomorrowHalfHours, lang),
+            };
+          }
+          return {
+            queue: targetQueue,
+            halfHours: Array(48).fill("maybe"),
+            statusText: t.outageWaitingSchedule,
+            tomorrow,
+            loadFailed: true,
+            staleReason: t.outageNoScheduleDate(todayKyiv),
+          };
+        };
+
         const oeHeaders = {
           Accept: "application/json",
           Origin: "https://svitlo.oe.if.ua",
@@ -750,6 +815,7 @@ export async function fetchOutages(
         const clk = getKyivClock(now);
         const todayKyiv = `${clk.day}.${clk.month}.${clk.year}`;
         let directFailureReason = "";
+        let directNoDataRecords: OeIfDayRecord[] | null = null;
 
         // Attempt 1: direct GET by queue
         const directRes = await fetch(
@@ -765,38 +831,16 @@ export async function fetchOutages(
         }
 
         if (directRes.ok) {
-          const payload = (await directRes.json()) as Array<{
-            eventDate?: string;
-            queues?: Record<string, Array<{ from: string; to: string; status: number }>>;
-          }>;
-          const dayRecord = Array.isArray(payload)
-            ? payload.find((d) => d.eventDate === todayKyiv)
-            : undefined;
-          const queueIntervals = dayRecord?.queues?.[queue];
-          if (Array.isArray(queueIntervals)) {
-            const halfHours = parseOeIfIntervals(queueIntervals);
-            const tomorrowRecord = Array.isArray(payload)
-              ? payload.find((d) => d.eventDate === tomorrowInfo.ddmmyyyy)
-              : undefined;
-            const tomorrowIntervals = tomorrowRecord?.queues?.[queue];
-            let tomorrow: OutageTomorrow | null = null;
-            if (Array.isArray(tomorrowIntervals)) {
-              const tomorrowHalfHours = parseOeIfIntervals(tomorrowIntervals);
-              tomorrow = {
-                dateLabel: tomorrowInfo.ddmm,
-                halfHours: tomorrowHalfHours,
-                statusText: formatOutageHoursSummary(tomorrowHalfHours, lang),
-              };
-            }
-            return {
-              queue,
-              halfHours,
-              statusText: computeOutageSummary(halfHours, now, lang),
-              tomorrow,
-              loadFailed: false,
-            };
+          const payload = (await directRes.json()) as unknown;
+          if (Array.isArray(payload)) {
+            const records = payload as OeIfDayRecord[];
+            const parsed = buildOeIfScheduleResult(records, queue, todayKyiv);
+            if (parsed) return parsed;
+            directNoDataRecords = records;
+            directFailureReason = `OE IF: no data for ${todayKyiv}`;
+          } else {
+            directFailureReason = "OE IF: invalid payload";
           }
-          directFailureReason = `OE IF: no data for ${todayKyiv}`;
         } else {
           directFailureReason = `OE IF HTTP ${directRes.status}`;
         }
@@ -816,20 +860,33 @@ export async function fetchOutages(
           });
           assertOkOrRateLimit(searchRes, "OE IF search");
           const data = (await searchRes.json()) as {
-            current?: { queue?: number; subQueue?: number };
+            current?: { queue?: number | string; subQueue?: number | string };
+            schedule?: OeIfDayRecord[];
             graphs?: {
               today?: { hoursList?: Array<{ from: string; to: string; status: number }> };
               tomorrow?: { hoursList?: Array<{ from: string; to: string; status: number }> };
             };
           };
-          const hoursList = data.graphs?.today?.hoursList;
-          if (!Array.isArray(hoursList)) {
-            throw new Error("OE IF search: missing hoursList");
-          }
           const detectedQueue =
-            data.current?.queue && data.current?.subQueue
+            data.current?.queue !== undefined &&
+            data.current?.subQueue !== undefined &&
+            String(data.current.queue).trim() !== "" &&
+            String(data.current.subQueue).trim() !== ""
               ? `${data.current.queue}.${data.current.subQueue}`
               : queue;
+
+          // Current be-svitlo.oe.if.ua response shape: { current, schedule: [...] }
+          if (Array.isArray(data.schedule)) {
+            const parsed = buildOeIfScheduleResult(data.schedule, detectedQueue, todayKyiv);
+            if (parsed) return parsed;
+            return buildOeIfUnpublishedResult(data.schedule, detectedQueue, todayKyiv);
+          }
+
+          // Legacy fallback shape: { current, graphs: { today: { hoursList }, tomorrow } }
+          const hoursList = data.graphs?.today?.hoursList;
+          if (!Array.isArray(hoursList)) {
+            throw new Error("OE IF search: missing schedule");
+          }
           const halfHours = parseOeIfIntervals(hoursList);
           const tomorrowList = data.graphs?.tomorrow?.hoursList;
           let tomorrow: OutageTomorrow | null = null;
@@ -848,6 +905,11 @@ export async function fetchOutages(
             tomorrow,
             loadFailed: false,
           };
+        }
+
+        // HTTP 200 with a valid array that has no entry for today means no schedule is published (not a load failure)
+        if (directNoDataRecords !== null) {
+          return buildOeIfUnpublishedResult(directNoDataRecords, queue, todayKyiv);
         }
 
         throw new Error(directFailureReason || "OE IF error");

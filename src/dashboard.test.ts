@@ -4,6 +4,7 @@ import {
   computeAdaptiveRefreshSec,
   computeOutageSummary,
   computePowerHours,
+  fetchOutages,
   formatOutageHoursSummary,
   getHolidaysForDate,
   getKyivDateOffset,
@@ -233,8 +234,89 @@ describe("Collectors: interval parsing, outage summaries & Retry-After", () => {
     expect(parseRetryAfterSec("99999")).toBe(900);
     const futureDate = new Date(Date.now() + 200_000).toUTCString();
     const parsed = parseRetryAfterSec(futureDate);
-    expect(parsed).toBeGreaterThanOrEqual(190);
-    expect(parsed).toBeLessThanOrEqual(210);
+    expect(parseRetryAfterSec(futureDate)).toBeGreaterThanOrEqual(190);
+    expect(parseRetryAfterSec(futureDate)).toBeLessThanOrEqual(210);
+  });
+
+  test("prykarpattia treats HTTP 200 [] as unpublished schedule, not load failure", async () => {
+    const savedEnv = { ...process.env };
+    const origFetch = globalThis.fetch;
+    resetCollectorsStateForTests();
+    process.env.OUTAGE_PROVIDER = "prykarpattia";
+    process.env.OUTAGE_QUEUE = "2.2";
+    delete process.env.OE_IF_ACCOUNT_NUMBER;
+    const now = new Date("2026-12-24T10:30:00+02:00");
+
+    try {
+      globalThis.fetch = (async () =>
+        new Response("[]", {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })) as typeof fetch;
+
+      const ukRes = await fetchOutages(now, "uk");
+      expect(ukRes.loadFailed).toBe(true);
+      expect(ukRes.statusText).toBe("очікує графік");
+      expect(ukRes.staleReason).toBe("Графік на 24.12.2026 ще не опубліковано");
+      expect(ukRes.statusText).not.toBe("збій завантаження графіка");
+
+      resetCollectorsStateForTests();
+      const enRes = await fetchOutages(now, "en");
+      expect(enRes.loadFailed).toBe(true);
+      expect(enRes.statusText).toBe("waiting for schedule");
+      expect(enRes.staleReason).toBe("No schedule published for 24.12.2026");
+
+      // Explicit empty queue for today means no outages planned
+      resetCollectorsStateForTests();
+      globalThis.fetch = (async () =>
+        new Response(JSON.stringify([{ eventDate: "24.12.2026", queues: { "2.2": [] } }]), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })) as typeof fetch;
+      const clearRes = await fetchOutages(now, "uk");
+      expect(clearRes.loadFailed).toBe(false);
+      expect(clearRes.statusText).toBe("без відключень");
+
+      // Real HTTP 503 still reports load failure
+      resetCollectorsStateForTests();
+      globalThis.fetch = (async () => new Response("error", { status: 503 })) as typeof fetch;
+      const errRes = await fetchOutages(now, "uk");
+      expect(errRes.loadFailed).toBe(true);
+      expect(errRes.statusText).toBe("збій завантаження графіка");
+      expect(errRes.staleReason).toBe("OE IF HTTP 503");
+
+      // Fallback POST /schedule-by-search supports current { current, schedule } shape
+      resetCollectorsStateForTests();
+      process.env.OE_IF_ACCOUNT_NUMBER = "123456";
+      let calls = 0;
+      globalThis.fetch = (async (input: string | URL | Request) => {
+        calls += 1;
+        const url = String(input);
+        if (url.includes("schedule-by-queue")) {
+          return new Response("[]", { status: 200, headers: { "Content-Type": "application/json" } });
+        }
+        return new Response(
+          JSON.stringify({
+            current: { queue: "2", subQueue: "2" },
+            schedule: [
+              {
+                eventDate: "24.12.2026",
+                queues: { "2.2": [{ from: "12:00", to: "14:00", status: 1 }] },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }) as typeof fetch;
+      const searchRes = await fetchOutages(now, "uk");
+      expect(calls).toBe(2);
+      expect(searchRes.loadFailed).toBe(false);
+      expect(searchRes.statusText).toBe("вимкнуть о 12:00");
+    } finally {
+      globalThis.fetch = origFetch;
+      process.env = savedEnv;
+      resetCollectorsStateForTests();
+    }
   });
 });
 
